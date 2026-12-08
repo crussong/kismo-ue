@@ -33,7 +33,11 @@
       "graph": "EventGraph",
       "ops": [
         {
-          "add_file": "new_print.txt"
+          "add_file": "new_print.txt",
+          "at": [
+            600,
+            760
+          ]
         },
         {
           "unlink": [

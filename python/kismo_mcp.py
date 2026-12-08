@@ -36,9 +36,10 @@ CFG = {"engine": None, "project": None, "mode": "auto"}
 
 INSTRUCTIONS = """Kismo reads and writes Unreal Engine Blueprints, widget Blueprints, Animation Blueprints and materials as
 the text the editor copies to the clipboard (Ctrl+C on nodes).
-Read: kismo_list_graphs for an overview, kismo_describe for a short outline of graphs and widget trees (node names,
-exec flow, where inputs come from, typed values), kismo_export for the full text, kismo_render to SEE a widget or graph
-as a picture.
+Read: kismo_list_graphs for an overview, kismo_describe for a short outline of graphs, widget trees and a Blueprint's
+members (node names, exec flow, where inputs come from, typed values; variables, functions, dispatchers, components,
+changed defaults), kismo_export for the full text plus <Asset>.members.json, kismo_render to SEE a widget or graph as
+a picture. An exported members file plus the graph texts rebuild the Blueprint elsewhere (members_file in kismo_apply).
 Build from nothing: kismo_apply jobs create the asset and add variables, functions with inputs and outputs, event
 dispatchers, components and class defaults (kind members, or before a graph), and user structs and enums (kinds struct,
 enum). Change a few nodes: kismo_patch (add a snippet, link/unlink pins, remove nodes, set pin values, set node
@@ -193,11 +194,11 @@ def tool_export(args):
     before = {f: os.path.getmtime(os.path.join(out_dir, f)) for f in os.listdir(out_dir)}
     ok, lines, route = run([{"name": a.rsplit("/", 1)[1], "mode": "export_asset", "asset": a, "out_dir": out_dir}
                             for a in assets])
-    files = sorted(f for f in os.listdir(out_dir)
-                   if f.endswith(".txt") and before.get(f) != os.path.getmtime(os.path.join(out_dir, f)))
+    files = sorted(f for f in os.listdir(out_dir) if (f.endswith(".txt") or f.endswith(".members.json"))
+                   and before.get(f) != os.path.getmtime(os.path.join(out_dir, f)))
     want = args.get("graphs")
     if want:
-        files = [f for f in files if any(f.endswith(".%s.txt" % g) for g in want)]
+        files = [f for f in files if any(f.endswith(".%s.txt" % g) or f.endswith(".%s.json" % g) for g in want)]
     budget = int(args.get("max_inline_chars", 60000))
     parts = ["\n".join(lines + ["(%s, files in %s)" % (route, out_dir)])]
     for f in files:
@@ -222,6 +223,15 @@ def tool_apply(args):
                   "fields", "entries"):
             if j.get(k):
                 job[k] = j[k]
+        if j.get("members_file"):
+            path = os.path.abspath(j["members_file"])
+            if not os.path.isfile(path):
+                return False, "ERROR job %d: members_file not found: %s" % (i, path)
+            kismo_apply.merge_members(job, path)
+        if isinstance(j.get("members"), dict):
+            for k in kismo_apply.MEMBER_KEYS:
+                if j["members"].get(k) and not job.get(k):
+                    job[k] = j["members"][k]
         if args.get("check"):
             job["dry_run"] = True
         if kind in ("graph", "widget"):
@@ -270,7 +280,7 @@ def export_texts(assets, graphs=None):
                             for a in assets])
     texts = {}
     for f in sorted(os.listdir(out_dir)):
-        key = f[:-4]
+        key = f[:-5] if f.endswith(".json") else f[:-4]  # Asset.Graph.txt, Asset.widget.txt, Asset.members.json
         if graphs and key.split(".", 1)[1] not in graphs:
             continue
         with open(os.path.join(out_dir, f), encoding="utf-8") as fh:
@@ -410,13 +420,16 @@ TOOLS = [
      "annotations": {"readOnlyHint": True},
      "fn": tool_list_graphs},
     {"name": "kismo_export",
-     "description": "Export Blueprints as copy/paste text: every graph with nodes as <Asset>.<Graph>.txt and a widget "
-                    "tree as <Asset>.widget.txt. Texts are returned inline up to max_inline_chars in total; larger "
-                    "ones only as file paths. The text can be edited and sent back with kismo_apply.",
+     "description": "Export Blueprints and materials as copy/paste text: every graph with nodes as "
+                    "<Asset>.<Graph>.txt, a widget tree as <Asset>.widget.txt, and a Blueprint's members (parent, "
+                    "variables with defaults, functions, dispatchers, components with their settings, changed class "
+                    "defaults) as <Asset>.members.json in the shape of a kismo_apply job. Texts are returned inline up "
+                    "to max_inline_chars in total; larger ones only as file paths. Edit and send back with kismo_apply "
+                    "(members_file for the members).",
      "inputSchema": {"type": "object", "properties": {
          "assets": ASSETS,
          "graphs": {"type": "array", "items": {"type": "string"},
-                    "description": "Only return these graphs (e.g. EventGraph, widget). Default: all."},
+                    "description": "Only return these graphs (e.g. EventGraph, widget, members). Default: all."},
          "out_dir": {"type": "string", "description": "Folder for the files. Default: a new temp folder."},
          "inline": {"type": "boolean", "default": True},
          "max_inline_chars": {"type": "integer", "default": 60000}},
@@ -448,6 +461,10 @@ TOOLS = [
                                                          "/Script/UMG.UserWidget, /Script/Engine.AnimInstance with "
                                                          "skeleton) or Material"},
              "skeleton": {"type": "string", "description": "For a new Animation Blueprint: the skeleton asset path"},
+             "members_file": {"type": "string", "description": "An <Asset>.members.json from kismo_export: its parent, "
+                                                               "variables, functions, dispatchers, components and "
+                                                               "defaults (keys given in the job win)"},
+             "members": {"type": "object", "description": "The same as members_file, inline"},
              "variables": {"type": "array", "items": VARIABLE},
              "functions": {"type": "array", "items": {"type": "object", "properties": {
                  "name": {"type": "string"}, "inputs": PARAMS, "outputs": PARAMS, "pure": {"type": "boolean"}},
@@ -461,7 +478,8 @@ TOOLS = [
                                                             "or the native parent (e.g. Mesh). Empty: the root."},
                  "set": {"type": "object", "description": "Property -> value, e.g. {\"StaticMesh\": "
                                                          "\"/Engine/BasicShapes/Cube.Cube\", \"RelativeLocation.Z\": 50}"}},
-                 "required": ["name", "class"]}},
+                 "required": ["name"]},
+                 "description": "Without class: only set values on a component the native parent class has (e.g. Mesh)"},
              "defaults": {"type": "object", "description": "Class defaults: property -> value (variables included)"},
              "fields": {"type": "array", "items": {"type": "string"}, "description": "kind struct: \"Name:type\""},
              "entries": {"type": "array", "items": {"type": "string"}, "description": "kind enum: entry names"},
@@ -476,11 +494,13 @@ TOOLS = [
      "description": "A short outline of Blueprint graphs and widget trees, far smaller than the export text: every "
                     "node by name (the names kismo_patch takes) in execution order, its exec wires (then -> Node), "
                     "where each input comes from (InString <- Node.ReturnValue) and values typed into pins; for "
-                    "widgets the hierarchy with changed properties and slots. Give assets (exported first) or text.",
+                    "widgets the hierarchy with changed properties and slots; for assets also the members (variables "
+                    "with types and defaults, functions, dispatchers, components, changed defaults). Give assets "
+                    "(exported first) or text.",
      "inputSchema": {"type": "object", "properties": {
          "assets": ASSETS,
          "graphs": {"type": "array", "items": {"type": "string"},
-                    "description": "Only these graphs (e.g. EventGraph, widget). Default: all."},
+                    "description": "Only these graphs (e.g. EventGraph, widget, members). Default: all."},
          "text": {"type": "string", "description": "Instead of assets: copy/paste text"},
          "text_file": {"type": "string", "description": "Instead of assets: a file with copy/paste text"}}},
      "annotations": {"readOnlyHint": True},

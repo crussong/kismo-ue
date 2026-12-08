@@ -10,9 +10,13 @@ out (then -> Node), where each input comes from (InString <- Node.ReturnValue) a
 that differs from the default. A 200 KB export typically becomes a few KB.
 
 A widget-tree outline shows the hierarchy with each widget's type, name, changed properties and slot settings.
+
+A .members.json (written by kismo_apply --export) becomes a list of variables, functions, dispatchers, components and
+changed class defaults.
 """
 import argparse
 import difflib
+import json
 import re
 import sys
 
@@ -522,7 +526,38 @@ def kb(n):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+def describe_members(data, title=None):
+    """A Blueprint's members (the JSON of KismoLibrary.export_members) as an outline."""
+    params = lambda ps: ", ".join(p.replace(":", " ", 1) for p in ps or [])
+    out = ["# %s (members of %s, parent %s)" % (title or "members", data.get("asset", "?"), data.get("create", "?"))]
+    for v in data.get("variables") or []:
+        out.append("variable %s: %s%s" % (v["name"], v["type"], " = " + cut(v["default"]) if "default" in v else ""))
+    for f in data.get("functions") or []:
+        out.append("function %s: (%s) -> (%s)%s" % (f["name"], params(f.get("inputs")), params(f.get("outputs")),
+                                                    " pure" if f.get("pure") else ""))
+    for d in data.get("dispatchers") or []:
+        out.append("dispatcher %s: (%s)" % (d["name"], params(d.get("params"))))
+    for c in data.get("components") or []:
+        if c.get("class"):
+            out.append("component %s: %s%s" % (c["name"], c["class"].rsplit(".", 1)[-1],
+                                                " under " + c["parent"] if c.get("parent") else ""))
+        else:
+            out.append("component %s: (of the parent class)" % c["name"])
+        for k, v in (c.get("set") or {}).items():
+            out.append("  %s = %s" % (k, cut(v)))
+    for k, v in (data.get("defaults") or {}).items():
+        out.append("default %s: %s" % (k, cut(v)))
+    if len(out) == 1:
+        out.append("(no members)")
+    return "\n".join(out)
+
+
 def describe(text, title=None):
+    if text.lstrip().startswith("{"):
+        try:
+            return describe_members(json.loads(text), title)
+        except ValueError:
+            pass
     objs = parse_objects(text)
     if not objs:
         return "# %s: no objects in the text" % (title or "text")

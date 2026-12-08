@@ -63,6 +63,7 @@ Functions that return a string start it with `ok:` or `Error:`.
 | `set_default(bp, component, property, value)` | Typing a value in the Details panel of the class defaults (`component` None) or of a component |
 | `create_struct(path, fields)` | Creating a Structure asset and adding its fields (`["Count:int"]`) |
 | `create_enum(path, entries)` | Creating an Enumeration asset and adding its entries |
+| `export_members(bp)` | Reading My Blueprint, the Components panel and Class Defaults. Returns the members as JSON |
 | `add_member_variable(bp, name, category, sub)` and `add_array_/object_/struct_member_variable` | Older variable functions of 0.1, still there |
 | `add_graph_nodes(asset, graph, text)` | Ctrl+V without deleting anything. Returns `(imported, names)` |
 | `list_graph_nodes(asset, graph)` | The node names of a graph |
@@ -236,13 +237,42 @@ edited and applied again. Handy to start from an existing asset instead of an em
 python ../../python/kismo_apply.py --config kismo.json --export out --asset /Game/UI/WBP_Menu
 ```
 
-This writes `out/WBP_Menu.<Graph>.txt` for every graph with nodes (event graph, construction script, functions)
-and `out/WBP_Menu.widget.txt` for the widget tree. `--export out` without `--asset` exports the graphs and trees of
-the config's jobs instead, as `out/<job>.txt`. Engine and plugin content (`/Engine/...`) works too.
+This writes `out/WBP_Menu.<Graph>.txt` for every graph with nodes (event graph, construction script, functions),
+`out/WBP_Menu.widget.txt` for the widget tree, and `out/WBP_Menu.members.json` for everything that is not in a
+graph. `--export out` without `--asset` exports the graphs and trees of the config's jobs instead, as
+`out/<job>.txt`. Engine and plugin content (`/Engine/...`) works too. Materials export their one graph,
+`out/M_Glow.Material.txt`.
 
 The round trip is lossless: we exported the engine's `BP_Sky_Sphere` (122 nodes in three graphs, two of them
 functions), rebuilt every graph of a copy from that text, and the copy compiled with 0 errors and exported again
 identical in every node, property, pin value and link.
+
+### Members
+
+The `.members.json` has the shape of a job: the parent class (`create`), variables with their types and defaults,
+functions with inputs and outputs, event dispatchers, components with their parents and the settings that differ
+from the component's class, settings of the parent's native components (a Character's mesh offset, say), and class
+defaults that differ from the parent.
+
+```json
+{
+  "asset": "/Game/Characters/BP_Hero",
+  "create": "/Script/Engine.Character",
+  "variables": [{"name": "Health", "type": "float", "default": "75.000000"}],
+  "functions": [{"name": "Heal", "inputs": ["Amount:float"], "outputs": ["NewHealth:float"]}],
+  "dispatchers": [{"name": "OnDied", "params": ["Killer:object:/Script/Engine.Actor"]}],
+  "components": [
+    {"name": "CharacterMesh0", "set": {"RelativeLocation": "(X=0.000000,Y=0.000000,Z=-90.000000)"}},
+    {"name": "Lamp", "class": "/Script/Engine.PointLightComponent", "parent": "CharacterMesh0",
+     "set": {"Intensity": "2500.000000"}}
+  ],
+  "defaults": {"bUseControllerRotationYaw": "False"}
+}
+```
+
+A job takes it back with `"members_file": "out/BP_Hero.members.json"`; keys the job sets itself win. So members
+first, then the graphs, rebuilds a Blueprint somewhere else. Exporting a rebuilt Blueprint again gives the same
+file. `kismo_describe.py` reads it as a short list.
 
 ## Reading: outlines and diffs
 
@@ -278,7 +308,7 @@ ops run in order, on the node names the outline shows:
   "kind": "patch",
   "graph": "EventGraph",
   "ops": [
-    {"add_file": "new_print.txt"},
+    {"add_file": "new_print.txt", "at": [600, 760]},
     {"unlink": ["K2Node_CallFunction_0.then"]},
     {"link": ["K2Node_CallFunction_0.then", "NewPrint.execute"]},
     {"link": ["NewPrint.then", "K2Node_VariableSet_0.execute"]},
@@ -289,8 +319,8 @@ ops run in order, on the node names the outline shows:
 
 This is the job `insert_print` in `examples/hello` (`make_patch.py` writes `new_print.txt`).
 
-- `add` (text) or `add_file` pastes nodes. Later ops use the snippet's own node names. Pasted nodes that would land
-  on existing ones are moved below them; `"at": [x, y]` puts them somewhere specific.
+- `add` (text) or `add_file` pastes nodes. Later ops use the snippet's own node names. `"at": [x, y]` puts them at
+  a spot; without it, pasted nodes that would land on existing ones are moved below them.
 - `link` wires two pins with the editor's rules, including its automatic conversions (a bool into a string pin gets
   a To String node). `unlink` with one pin breaks all of its wires, with two pins just that one.
 - `remove` deletes a node. `set` types a value into an unwired input pin: numbers, `true`/`false`, enum entries,
@@ -305,6 +335,10 @@ there shows), and every graph framed around all its nodes, as the graph editor d
 checks a layout, and how a human reviews a generated graph without opening the editor.
 
 ![A patched graph rendered by Kismo: the new Print String sits below the others, wired in between](docs/graph-render.png)
+
+Material graphs come out like in the material editor, with each node's preview swatch:
+
+![A material graph rendered by Kismo: a color constant with its preview swatch, wired to the material output](docs/material-render.png)
 
 Rendering needs a real renderer, so headless it starts the full editor off screen instead of `UnrealEditor-Cmd`
 (about 15 seconds). In a live editor it takes about a second.
@@ -346,6 +380,10 @@ Rendering needs a real renderer, so headless it starts the full editor off scree
 - **The editor doesn't check bools and numbers.** The graph's own default-value check accepts `maybe` for a bool
   pin. `set` checks bools, numbers and enum entries itself and refuses values on wired pins, where they would do
   nothing.
+- **Offscreen pictures leave out parts of the editor's drawing.** Vector icons (event diamonds, the function `f`)
+  stay white boxes until the window renderer has rasterized them, and material swatches are drawn by a custom
+  element the offscreen renderer skips. Kismo lets the window renderer update its atlases once, and draws each
+  swatch itself from the material editor's preview material.
 - **Offscreen widget pictures come out double gamma-corrected** with the obvious settings (a near-black panel turns
   mid-grey). Kismo renders linear and encodes sRGB once.
 - **5.3's Python can't add variables.** There is no `add_member_variable` and no way to describe an array type,
@@ -359,9 +397,9 @@ Rendering needs a real renderer, so headless it starts the full editor off scree
 |---|---|
 | `kismo_status` | Engine, project, whether the plugin is installed, and which route calls take |
 | `kismo_list_graphs` | An asset's graphs with node counts, its parent class, its widget count |
-| `kismo_describe` | Outlines of graphs and widget trees (from assets or text) |
+| `kismo_describe` | Outlines of graphs, widget trees and members (from assets or text) |
 | `kismo_diff` | What changed: old text against new text or the asset as it is now |
-| `kismo_export` | Graphs and widget trees as copy/paste text, inline or as files |
+| `kismo_export` | Graphs and widget trees as copy/paste text, and members as JSON, inline or as files |
 | `kismo_render` | Pictures of widgets and graphs, returned as images the agent can look at |
 | `kismo_patch` | Change part of a graph (add, link, unlink, remove, set, prop), with rollback on failure |
 | `kismo_apply` | Jobs like in `kismo.json` (create, members, struct, enum, graph, widget, patch, override), with the text inline or as a file; compiles, reports, saves only with 0 errors |
@@ -413,10 +451,10 @@ Without MCP, the same loop works with `kismo_apply.py` on the command line.
 - The MCP server is tested with the official MCP Python SDK client. Live mode uses the engine's own
   `remote_execution.py` and reaches editors on this PC only.
 - Replacing a graph replaces **all** of its nodes (a function keeps its entry node). To change only some, patch.
-- Export works on graphs and widget trees. Members (variables, function signatures, dispatchers, components) are
-  not part of the text; a job adds them, but there is no export of them yet.
-- Materials: material graphs only, not material functions or material instances. Material previews (the swatches
-  on nodes) are not in rendered pictures.
+- Members: variables, functions, dispatchers, components and defaults. Not yet: variable categories, tooltips,
+  replication and instance-editable flags, set and map types, interfaces a Blueprint implements, and settings of
+  components inherited from a parent Blueprint.
+- Materials: material graphs only, not material functions or material instances.
 
 ## License
 

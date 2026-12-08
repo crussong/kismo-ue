@@ -20,7 +20,9 @@ Export (the way back: asset -> text, like Ctrl+A, Ctrl+C):
     python kismo_apply.py --config kismo.json --export out/              # every graph/widget job -> out/<job>.txt
     python kismo_apply.py --config kismo.json --export out/ hello        # only the named jobs
     python kismo_apply.py --config kismo.json --export out/ --asset /Game/UI/WBP_Menu   # a whole asset:
-        # out/WBP_Menu.<Graph>.txt for every graph with nodes, out/WBP_Menu.widget.txt for a widget tree
+        # out/WBP_Menu.<Graph>.txt for every graph with nodes, out/WBP_Menu.widget.txt for a widget tree,
+        # out/WBP_Menu.members.json for the members (parent, variables, functions, dispatchers, components, defaults);
+        # a job takes that back with "members_file": "out/WBP_Menu.members.json" (keys the job sets itself win)
 
 Exported text is exactly what the editor puts on the clipboard, so it can be edited and applied again.
 
@@ -153,6 +155,8 @@ def run_outside():
         kind = j.get("kind", "graph")
         if args.check:
             j["dry_run"] = True
+        if j.get("members_file") and not out_dir:
+            merge_members(j, os.path.normpath(os.path.join(base, j["members_file"])))
         if out_dir:
             if kind not in ("graph", "widget"):
                 continue
@@ -183,6 +187,22 @@ def run_outside():
     for line in lines:
         print(line)
     sys.exit(0 if ok else 1)
+
+
+MEMBER_KEYS = ("create", "skeleton", "variables", "dispatchers", "functions", "components", "defaults")
+
+
+def merge_members(job, path):
+    """Takes the members from a .members.json (written by --export) into a job; keys the job sets itself win."""
+    if not os.path.isfile(path):
+        sys.exit("Job %s: members_file not found: %s" % (job.get("name"), path))
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    for k in MEMBER_KEYS:
+        if data.get(k) and not job.get(k):
+            job[k] = data[k]
+    job.pop("members_file", None)
+    return job
 
 
 def is_error(msg):
@@ -339,7 +359,9 @@ def add_members(bp, job):
         ok &= report("function %s" % f.get("name"), K.add_function(bp, f["name"], f.get("inputs", []),
                                                                     f.get("outputs", []), bool(f.get("pure"))))
     for c in job.get("components", []):
-        if report("component %s" % c.get("name"), K.add_component(bp, c["name"], c["class"], c.get("parent") or "None")):
+        # Without a class: only settings, for a component that is there already (one of the native parent class)
+        if not c.get("class") or report("component %s" % c.get("name"),
+                                         K.add_component(bp, c["name"], c["class"], c.get("parent") or "None")):
             for prop, val in c.get("set", {}).items():
                 ok &= report("%s.%s" % (c["name"], prop), K.set_default(bp, c["name"], prop, json_text(val)))
         else:
@@ -465,6 +487,16 @@ def export_job(j):
         write_text(j["out"], text)
         log("%s: %d %s -> %s" % (name, n, what, j["out"]))
         return
+    if isinstance(bp, ue.Blueprint):
+        members = str(K.export_members(bp))
+        if members.startswith("Error"):
+            log("ERROR %s members: %s" % (name, members))
+        else:
+            data = json.loads(members)
+            out = os.path.join(j["out_dir"], "%s.members.json" % name)
+            write_text(out, json.dumps(data, indent=2) + "\n")
+            log("%s/members: %s -> %s" % (name, ", ".join("%d %s" % (len(data.get(k) or []), k) for k in
+                                                         ("variables", "functions", "dispatchers", "components", "defaults")), out))
     for g in K.list_graphs(bp):
         n, text = K.export_graph_nodes(bp, g)
         if n > 0:

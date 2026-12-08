@@ -14,6 +14,11 @@
   state machines, states and transitions. Material compiles report shader errors. Patch op `prop` and plugin
   `SetNodeProperty` set node properties such as a parameter's name. Kept nodes (Material Output, Output Pose,
   results, Entry) take over the links of their pasted copy.
+- Members export: `--export` and `kismo_export` write `<Asset>.members.json` (parent, variables with defaults,
+  functions, dispatchers, components with settings, native component settings, changed class defaults) in the shape
+  of a job; `members_file` in a job takes it back. Lossless round trip tested. Plugin: `ExportMembers`.
+- Pictures: material graphs with their preview swatches, as in the material editor; vector icons (event, function,
+  branch) are no longer white boxes in graph pictures.
 - Values for properties, pins and defaults are checked (numbers, bools, enum entries by display name).
 - The graph functions of the plugin take any asset (`UObject*`) instead of `UBlueprint*`.
 

@@ -53,6 +53,21 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Components/SceneComponent.h"
 #include "GameFramework/Actor.h"
+#include "Animation/AnimBlueprint.h"
+#include "Animation/Skeleton.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "IMaterialEditor.h"
+#include "MaterialEditorUtilities.h"
+#include "Subsystems/AssetEditorSubsystem.h"
+#include "Toolkits/ToolkitManager.h"
+#include "ShaderCompiler.h"
+#include "Misc/ScopeExit.h"
+#include "CanvasTypes.h"
+#include "CanvasItem.h"
+#include "SGraphNode.h"
+#include "TextureResource.h"
 
 // ---------------------------------------------------------------------------------------------------------------
 // Graphs of any asset: Blueprints (also widget and Animation Blueprints) and materials
@@ -1607,6 +1622,257 @@ FString UKismoLibrary::SetDefault(UBlueprint* Blueprint, FName Component, const 
 	return Result;
 }
 
+/** The type as KismoParseType reads it back: "int", "struct:/Game/S_Item.S_Item[]", ... */
+static FString KismoTypeSpec(const FEdGraphPinType& Type)
+{
+	const FName C = Type.PinCategory;
+	const UObject* Sub = Type.PinSubCategoryObject.Get();
+	FString Spec;
+	if (C == UEdGraphSchema_K2::PC_Boolean) { Spec = TEXT("bool"); }
+	else if (C == UEdGraphSchema_K2::PC_Int) { Spec = TEXT("int"); }
+	else if (C == UEdGraphSchema_K2::PC_Int64) { Spec = TEXT("int64"); }
+	else if (C == UEdGraphSchema_K2::PC_Byte || C == UEdGraphSchema_K2::PC_Enum) { Spec = Sub ? TEXT("enum:") + Sub->GetPathName() : TEXT("byte"); }
+	else if (C == UEdGraphSchema_K2::PC_Real) { Spec = Type.PinSubCategory == UEdGraphSchema_K2::PC_Float ? TEXT("float") : TEXT("double"); }
+	else if (C == UEdGraphSchema_K2::PC_Float) { Spec = TEXT("float"); }
+	else if (C == UEdGraphSchema_K2::PC_Double) { Spec = TEXT("double"); }
+	else if (C == UEdGraphSchema_K2::PC_String) { Spec = TEXT("string"); }
+	else if (C == UEdGraphSchema_K2::PC_Name) { Spec = TEXT("name"); }
+	else if (C == UEdGraphSchema_K2::PC_Text) { Spec = TEXT("text"); }
+	else if (C == UEdGraphSchema_K2::PC_Struct)
+	{
+		if (Sub == TBaseStructure<FVector>::Get()) { Spec = TEXT("vector"); }
+		else if (Sub == TBaseStructure<FVector2D>::Get()) { Spec = TEXT("vector2d"); }
+		else if (Sub == TBaseStructure<FRotator>::Get()) { Spec = TEXT("rotator"); }
+		else if (Sub == TBaseStructure<FTransform>::Get()) { Spec = TEXT("transform"); }
+		else if (Sub == TBaseStructure<FColor>::Get()) { Spec = TEXT("color"); }
+		else if (Sub == TBaseStructure<FLinearColor>::Get()) { Spec = TEXT("linearcolor"); }
+		else { Spec = TEXT("struct:") + (Sub ? Sub->GetPathName() : FString(TEXT("?"))); }
+	}
+	else
+	{
+		static const TMap<FName, FString> Refs = {
+			{ UEdGraphSchema_K2::PC_Object, TEXT("object") },
+			{ UEdGraphSchema_K2::PC_Class, TEXT("class") },
+			{ UEdGraphSchema_K2::PC_SoftObject, TEXT("softobject") },
+			{ UEdGraphSchema_K2::PC_SoftClass, TEXT("softclass") },
+			{ UEdGraphSchema_K2::PC_Interface, TEXT("interface") },
+		};
+		const FString* Kind = Refs.Find(C);
+		Spec = Kind ? *Kind + TEXT(":") + (Sub ? Sub->GetPathName() : FString(TEXT("?"))) : TEXT("unsupported:") + C.ToString();
+	}
+	if (Type.ContainerType == EPinContainerType::Array) { Spec += TEXT("[]"); }
+	else if (Type.ContainerType == EPinContainerType::Set) { Spec = TEXT("unsupported:set of ") + Spec; }
+	else if (Type.ContainerType == EPinContainerType::Map) { Spec = TEXT("unsupported:map of ") + Spec; }
+	return Spec;
+}
+
+/** The user pins of an entry or result node as "Name:type". */
+static TArray<TSharedPtr<FJsonValue>> KismoUserPins(UK2Node_EditablePinBase* Node)
+{
+	TArray<TSharedPtr<FJsonValue>> Out;
+	if (Node)
+	{
+		for (const TSharedPtr<FUserPinInfo>& Pin : Node->UserDefinedPins)
+		{
+			if (Pin.IsValid())
+			{
+				Out.Add(MakeShared<FJsonValueString>(Pin->PinName.ToString() + TEXT(":") + KismoTypeSpec(Pin->PinType)));
+			}
+		}
+	}
+	return Out;
+}
+
+/** Whether a property is one a job can set: edited in the Details panel, not a subobject. */
+static bool KismoExportable(const FProperty* Property)
+{
+	return Property->HasAnyPropertyFlags(CPF_Edit)
+		&& !Property->HasAnyPropertyFlags(CPF_Transient | CPF_EditConst | CPF_DisableEditOnTemplate | CPF_Deprecated | CPF_InstancedReference | CPF_ContainsInstancedReference);
+}
+
+/** The editable properties of Object that differ from Base (same class or a parent), as text. */
+static TSharedPtr<FJsonObject> KismoChanged(UObject* Object, UObject* Base, UClass* Within)
+{
+	TSharedPtr<FJsonObject> Out = MakeShared<FJsonObject>();
+	if (!Object || !Base)
+	{
+		return Out;
+	}
+	for (TFieldIterator<FProperty> It(Within); It; ++It)
+	{
+		FProperty* Property = *It;
+		if (!KismoExportable(Property) || Property->Identical_InContainer(Object, Base, 0, PPF_None))
+		{
+			continue;
+		}
+		FString Value;
+		Property->ExportTextItem_InContainer(Value, Object, nullptr, Object, PPF_None);
+		Out->SetStringField(Within->GetAuthoredNameForField(Property), Value);
+	}
+	return Out;
+}
+
+FString UKismoLibrary::ExportMembers(UBlueprint* Blueprint)
+{
+	if (!Blueprint)
+	{
+		return TEXT("Error: no Blueprint");
+	}
+	if (!Blueprint->GeneratedClass || Blueprint->Status == BS_Dirty || Blueprint->Status == BS_Unknown)
+	{
+		FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
+	}
+	UClass* Class = Blueprint->GeneratedClass;
+	UObject* Defaults = Class ? Class->GetDefaultObject() : nullptr;
+	UClass* Super = Class ? Class->GetSuperClass() : nullptr;
+	TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
+	Root->SetStringField(TEXT("asset"), Blueprint->GetOutermost()->GetName());
+	if (Blueprint->ParentClass)
+	{
+		Root->SetStringField(TEXT("create"), Blueprint->ParentClass->GetPathName());
+	}
+	if (UAnimBlueprint* Anim = Cast<UAnimBlueprint>(Blueprint))
+	{
+		if (Anim->TargetSkeleton)
+		{
+			Root->SetStringField(TEXT("skeleton"), Anim->TargetSkeleton->GetPathName());
+		}
+	}
+
+	TArray<TSharedPtr<FJsonValue>> Variables;
+	for (const FBPVariableDescription& Var : Blueprint->NewVariables)
+	{
+		if (Var.VarType.PinCategory == UEdGraphSchema_K2::PC_MCDelegate)
+		{
+			continue;  // an event dispatcher: listed under dispatchers
+		}
+		TSharedPtr<FJsonObject> V = MakeShared<FJsonObject>();
+		V->SetStringField(TEXT("name"), Var.VarName.ToString());
+		V->SetStringField(TEXT("type"), KismoTypeSpec(Var.VarType));
+		FProperty* Property = Class ? FindFProperty<FProperty>(Class, Var.VarName) : nullptr;
+		if (Property && Defaults)
+		{
+			const void* Value = Property->ContainerPtrToValuePtr<void>(Defaults);
+			if (!Property->Identical(Value, nullptr, PPF_None))
+			{
+				FString Text;
+				Property->ExportTextItem_Direct(Text, Value, nullptr, Defaults, PPF_None);
+				V->SetStringField(TEXT("default"), Text);
+			}
+		}
+		Variables.Add(MakeShared<FJsonValueObject>(V));
+	}
+	Root->SetArrayField(TEXT("variables"), Variables);
+
+	TArray<TSharedPtr<FJsonValue>> Functions;
+	for (UEdGraph* Graph : Blueprint->FunctionGraphs)
+	{
+		if (!Graph || Graph->GetFName() == UEdGraphSchema_K2::FN_UserConstructionScript)
+		{
+			continue;
+		}
+		if (Blueprint->ParentClass && Blueprint->ParentClass->FindFunctionByName(Graph->GetFName()))
+		{
+			continue;  // an override of a parent function: its graph text carries it
+		}
+		UK2Node_FunctionEntry* Entry = KismoFirstNode<UK2Node_FunctionEntry>(Graph);
+		TSharedPtr<FJsonObject> F = MakeShared<FJsonObject>();
+		F->SetStringField(TEXT("name"), Graph->GetName());
+		F->SetArrayField(TEXT("inputs"), KismoUserPins(Entry));
+		F->SetArrayField(TEXT("outputs"), KismoUserPins(KismoFirstNode<UK2Node_FunctionResult>(Graph)));
+		if (Entry && (Entry->GetFunctionFlags() & FUNC_BlueprintPure))
+		{
+			F->SetBoolField(TEXT("pure"), true);
+		}
+		Functions.Add(MakeShared<FJsonValueObject>(F));
+	}
+	Root->SetArrayField(TEXT("functions"), Functions);
+
+	TArray<TSharedPtr<FJsonValue>> Dispatchers;
+	for (UEdGraph* Graph : Blueprint->DelegateSignatureGraphs)
+	{
+		if (Graph)
+		{
+			TSharedPtr<FJsonObject> D = MakeShared<FJsonObject>();
+			D->SetStringField(TEXT("name"), Graph->GetName());
+			D->SetArrayField(TEXT("params"), KismoUserPins(KismoFirstNode<UK2Node_FunctionEntry>(Graph)));
+			Dispatchers.Add(MakeShared<FJsonValueObject>(D));
+		}
+	}
+	Root->SetArrayField(TEXT("dispatchers"), Dispatchers);
+
+	TArray<TSharedPtr<FJsonValue>> Components;
+	// Settings of native components first, so own components can sit under them
+	if (AActor* Actor = Cast<AActor>(Defaults))
+	{
+		for (UActorComponent* Component : Actor->GetComponents())
+		{
+			if (Component && Component->CreationMethod == EComponentCreationMethod::Native && Component->GetArchetype())
+			{
+				TSharedPtr<FJsonObject> Set = KismoChanged(Component, Component->GetArchetype(), Component->GetClass());
+				if (Set->Values.Num() > 0)
+				{
+					TSharedPtr<FJsonObject> C = MakeShared<FJsonObject>();
+					C->SetStringField(TEXT("name"), Component->GetName());
+					C->SetObjectField(TEXT("set"), Set);
+					Components.Add(MakeShared<FJsonValueObject>(C));
+				}
+			}
+		}
+	}
+	if (USimpleConstructionScript* SCS = Blueprint->SimpleConstructionScript)
+	{
+		USCS_Node* DefaultRoot = SCS->GetDefaultSceneRootNode();
+		TArray<USCS_Node*> Stack;
+		for (int32 i = SCS->GetRootNodes().Num() - 1; i >= 0; --i)
+		{
+			Stack.Add(SCS->GetRootNodes()[i]);
+		}
+		while (Stack.Num() > 0)  // parents before children, in the panel's order
+		{
+			USCS_Node* Node = Stack.Pop();
+			for (int32 i = Node->GetChildNodes().Num() - 1; i >= 0; --i)
+			{
+				Stack.Add(Node->GetChildNodes()[i]);
+			}
+			if (Node == DefaultRoot || !Node->ComponentTemplate)
+			{
+				continue;
+			}
+			TSharedPtr<FJsonObject> C = MakeShared<FJsonObject>();
+			C->SetStringField(TEXT("name"), Node->GetVariableName().ToString());
+			C->SetStringField(TEXT("class"), Node->ComponentTemplate->GetClass()->GetPathName());
+			USCS_Node* Parent = SCS->FindParentNode(Node);
+			if (Parent && Parent != DefaultRoot)
+			{
+				C->SetStringField(TEXT("parent"), Parent->GetVariableName().ToString());
+			}
+			else if (!Parent && Node->ParentComponentOrVariableName != NAME_None)
+			{
+				C->SetStringField(TEXT("parent"), Node->ParentComponentOrVariableName.ToString());
+			}
+			UObject* Template = Node->ComponentTemplate;
+			TSharedPtr<FJsonObject> Set = KismoChanged(Template, Template->GetClass()->GetDefaultObject(), Template->GetClass());
+			if (Set->Values.Num() > 0)
+			{
+				C->SetObjectField(TEXT("set"), Set);
+			}
+			Components.Add(MakeShared<FJsonValueObject>(C));
+		}
+	}
+	Root->SetArrayField(TEXT("components"), Components);
+
+	if (Super && Defaults)
+	{
+		Root->SetObjectField(TEXT("defaults"), KismoChanged(Defaults, Super->GetDefaultObject(), Super));
+	}
+
+	FString Json;
+	TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Json);
+	FJsonSerializer::Serialize(Root.ToSharedRef(), Writer);
+	return Json;
+}
+
 /** /Game/Dir/Name or /Game/Dir/Name.Name -> package and asset name. */
 static bool KismoSplitAssetPath(const FString& In, FString& OutPackage, FString& OutName)
 {
@@ -2091,7 +2357,14 @@ FString UKismoLibrary::SetNodeProperty(UObject* Asset, FName GraphName, FName No
 // ---------------------------------------------------------------------------------------------------------------
 // Pictures: a widget as it looks at runtime, a graph as the graph editor shows it
 // ---------------------------------------------------------------------------------------------------------------
-static FString KismoSaveTarget(UTextureRenderTarget2D* Target, const FString& PngPath)
+/** A picture to paste over the render (sRGB pixels, row by row). */
+struct FKismoOverlay
+{
+	FIntRect Rect;
+	TArray<FColor> Pixels;
+};
+
+static FString KismoSaveTarget(UTextureRenderTarget2D* Target, const FString& PngPath, const TArray<FKismoOverlay>* Overlays = nullptr)
 {
 	FlushRenderingCommands();
 	FImage Image;
@@ -2103,12 +2376,63 @@ static FString KismoSaveTarget(UTextureRenderTarget2D* Target, const FString& Pn
 	Image.GammaSpace = EGammaSpace::Linear;
 	FImage Encoded;
 	Image.CopyTo(Encoded, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+	if (Overlays)
+	{
+		TArrayView64<FColor> Out = Encoded.AsBGRA8();
+		for (const FKismoOverlay& Overlay : *Overlays)
+		{
+			const int32 W = Overlay.Rect.Width();
+			for (int32 Y = FMath::Max(0, Overlay.Rect.Min.Y); Y < FMath::Min(Encoded.SizeY, Overlay.Rect.Max.Y); ++Y)
+			{
+				for (int32 X = FMath::Max(0, Overlay.Rect.Min.X); X < FMath::Min(Encoded.SizeX, Overlay.Rect.Max.X); ++X)
+				{
+					FColor Pixel = Overlay.Pixels[(Y - Overlay.Rect.Min.Y) * W + (X - Overlay.Rect.Min.X)];
+					Pixel.A = 255;
+					Out[(int64)Y * Encoded.SizeX + X] = Pixel;
+				}
+			}
+		}
+	}
 	IFileManager::Get().MakeDirectory(*FPaths::GetPath(PngPath), true);
 	if (!FImageUtils::SaveImageByExtension(*PngPath, Encoded))
 	{
 		return FString::Printf(TEXT("Error: could not write %s"), *PngPath);
 	}
 	return FString::Printf(TEXT("ok: %s %dx%d"), *PngPath, Encoded.SizeX, Encoded.SizeY);
+}
+
+/** Draws a material node's preview like its swatch in the material editor, W x H sRGB pixels. */
+static bool KismoDrawPreview(FMaterialRenderProxy* Proxy, int32 W, int32 H, TArray<FColor>& OutPixels)
+{
+	UTextureRenderTarget2D* Target = NewObject<UTextureRenderTarget2D>();
+	Target->ClearColor = FLinearColor::Black;
+	Target->InitCustomFormat(W, H, PF_B8G8R8A8, /*bInForceLinearGamma=*/true);  // the canvas applies the display gamma itself
+	Target->UpdateResourceImmediate(true);
+	FTextureRenderTargetResource* Resource = Target->GameThread_GetRenderTargetResource();
+	if (!Resource)
+	{
+		return false;
+	}
+	FCanvas Canvas(Resource, nullptr, FGameTime(), GMaxRHIFeatureLevel);
+	Canvas.Clear(FLinearColor::Black);
+	FCanvasTileItem Tile(FVector2D::ZeroVector, Proxy, FVector2D(W, H));
+	Canvas.DrawItem(Tile);
+	Canvas.Flush_GameThread();
+	FlushRenderingCommands();
+	return Resource->ReadPixels(OutPixels) && OutPixels.Num() == W * H;
+}
+
+/** Lets the window renderer rasterize the vector icons the offscreen renderer asked for (it updates its atlases at the
+ *  start of every DrawWindows, even with no windows to draw). */
+static void KismoUpdateSlateAtlases()
+{
+	if (FSlateRenderer* SlateRenderer = FSlateApplication::Get().GetRenderer())
+	{
+		FSlateDrawBuffer& Buffer = SlateRenderer->AcquireDrawBuffer();
+		SlateRenderer->DrawWindows(Buffer);
+		SlateRenderer->ReleaseDrawBuffer(Buffer);
+	}
+	FlushRenderingCommands();
 }
 
 static bool KismoCanRender(FString& OutError)
@@ -2157,6 +2481,10 @@ FString UKismoLibrary::RenderWidget(UWidgetBlueprint* Blueprint, const FString& 
 	for (int32 Frame = 0; Frame < 4; ++Frame)
 	{
 		Renderer.DrawWidget(Target, Slate, Size, 0.f);
+		if (Frame == 1)
+		{
+			KismoUpdateSlateAtlases();  // vector images get rasterized for the frames after
+		}
 	}
 	const FString Result = KismoSaveTarget(Target, PngPath);
 	Widget->RemoveFromParent();
@@ -2181,6 +2509,47 @@ FString UKismoLibrary::RenderGraph(UObject* Asset, FName GraphName, const FStrin
 		return TEXT("Error: the graph is empty");
 	}
 	MaxSize = FMath::Clamp(MaxSize, 256, 8192);
+
+	// Material node previews only exist in an open material editor: open it (closed again below), render its graph
+	// (the editor works on a copy of the material), and compile the previews' shaders before drawing
+	UMaterial* Material = Cast<UMaterial>(Asset);
+	UAssetEditorSubsystem* AssetEditors = (Material && GEditor) ? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
+	bool bCloseEditor = false;
+	IMaterialEditor* MaterialEditor = nullptr;
+	if (AssetEditors)
+	{
+		bCloseEditor = AssetEditors->FindEditorForAsset(Material, false) == nullptr;
+		AssetEditors->OpenEditorForAsset(Material);
+		TSharedPtr<IToolkit> Toolkit = FToolkitManager::Get().FindEditorForAsset(Material);
+		MaterialEditor = Toolkit.IsValid() ? static_cast<IMaterialEditor*>(Toolkit.Get()) : nullptr;
+		UMaterial* Copy = MaterialEditor ? Cast<UMaterial>(MaterialEditor->GetMaterialInterface()) : nullptr;
+		if (Copy && Copy->MaterialGraph && Copy->MaterialGraph->Nodes.Num() > 0)
+		{
+			Graph = Copy->MaterialGraph;
+			for (UEdGraphNode* Node : Graph->Nodes)
+			{
+				if (UMaterialGraphNode* MaterialNode = Cast<UMaterialGraphNode>(Node))
+				{
+					if (MaterialNode->MaterialExpression)
+					{
+						MaterialEditor->GetExpressionPreview(MaterialNode->MaterialExpression);
+					}
+				}
+			}
+			if (GShaderCompilingManager)
+			{
+				GShaderCompilingManager->FinishAllCompilation();
+			}
+			FlushRenderingCommands();
+		}
+	}
+	ON_SCOPE_EXIT
+	{
+		if (AssetEditors && bCloseEditor)
+		{
+			AssetEditors->CloseAllEditorsForAsset(Material);
+		}
+	};
 	TSharedRef<SGraphEditor> Editor = SNew(SGraphEditor)
 		.GraphToEdit(Graph)
 		.IsEditable(false)
@@ -2222,9 +2591,70 @@ FString UKismoLibrary::RenderGraph(UObject* Asset, FName GraphName, const FStrin
 	Size = FVector2D(FMath::CeilToInt(Extent.X * Zoom), FMath::CeilToInt(Extent.Y * Zoom));
 	Target = FWidgetRenderer::CreateTargetFor(Size, TF_Bilinear, false);
 	Editor->SetViewLocation(FVector2D(Bounds.Left - Margin, Bounds.Top - Margin), Zoom);
-	for (int32 Frame = 0; Frame < 6; ++Frame)
+	// Material previews compile their shaders when they are first drawn: draw, wait for the shaders, draw again
+	const int32 Rounds = AssetEditors ? 4 : 1;
+	for (int32 Round = 0; Round < Rounds; ++Round)
 	{
-		Renderer.DrawWidget(Target, Editor, Size, 0.1f);
+		for (int32 Frame = 0; Frame < 6; ++Frame)
+		{
+			Renderer.DrawWidget(Target, Editor, Size, 0.1f);
+		}
+		if (AssetEditors && GShaderCompilingManager)
+		{
+			FlushRenderingCommands();
+			GShaderCompilingManager->FinishAllCompilation();
+			GShaderCompilingManager->ProcessAsyncResults(false, true);
+			FlushRenderingCommands();
+		}
 	}
-	return KismoSaveTarget(Target, PngPath);
+	// Vector icons (node title icons, the preview arrow) are drawn as white boxes until Slate has rasterized them,
+	// which only the window renderer does (the offscreen one doesn't): let it run once with nothing to draw
+	FlushAsyncLoading();
+	for (int32 Round = 0; Round < 2; ++Round)
+	{
+		KismoUpdateSlateAtlases();
+		for (int32 Frame = 0; Frame < 3; ++Frame)
+		{
+			Renderer.DrawWidget(Target, Editor, Size, 0.1f);
+		}
+	}
+
+	// The swatches: the editor draws them with a custom Slate element that offscreen rendering leaves out (a white box
+	// stays). Draw each node's preview material ourselves and paste it where the node's preview viewport was painted.
+	TArray<FKismoOverlay> Overlays;
+	SGraphPanel* Panel = MaterialEditor ? Editor->GetGraphPanel() : nullptr;
+	for (UEdGraphNode* Node : Panel ? Graph->Nodes : TArray<UEdGraphNode*>())
+	{
+		UMaterialGraphNode* MaterialNode = Cast<UMaterialGraphNode>(Node);
+		TSharedPtr<SGraphNode> NodeWidget = MaterialNode ? Panel->GetNodeWidgetFromGuid(MaterialNode->NodeGuid) : nullptr;
+		FMaterialRenderProxy* Proxy = (NodeWidget.IsValid() && MaterialNode->MaterialExpression) ? MaterialEditor->GetExpressionPreview(MaterialNode->MaterialExpression) : nullptr;
+		if (!Proxy)
+		{
+			continue;
+		}
+		TArray<TSharedRef<SWidget>> Todo = { NodeWidget.ToSharedRef() };
+		while (Todo.Num() > 0)
+		{
+			TSharedRef<SWidget> Widget = Todo.Pop();
+			if (Widget->GetType() == FName(TEXT("SViewport")))
+			{
+				const FGeometry& Geometry = Widget->GetPaintSpaceGeometry();
+				const FVector2D Pos = Geometry.GetAbsolutePosition();
+				const FVector2D PaintSize = Geometry.GetAbsoluteSize();
+				FKismoOverlay Overlay;
+				Overlay.Rect = FIntRect(FMath::RoundToInt(Pos.X), FMath::RoundToInt(Pos.Y), FMath::RoundToInt(Pos.X + PaintSize.X), FMath::RoundToInt(Pos.Y + PaintSize.Y));
+				if (Overlay.Rect.Width() > 2 && Overlay.Rect.Height() > 2 && KismoDrawPreview(Proxy, Overlay.Rect.Width(), Overlay.Rect.Height(), Overlay.Pixels))
+				{
+					Overlays.Add(MoveTemp(Overlay));
+				}
+				continue;
+			}
+			FChildren* Children = Widget->GetChildren();
+			for (int32 i = 0; Children && i < Children->Num(); ++i)
+			{
+				Todo.Add(Children->GetChildAt(i));
+			}
+		}
+	}
+	return KismoSaveTarget(Target, PngPath, &Overlays);
 }

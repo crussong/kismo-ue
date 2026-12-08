@@ -138,6 +138,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Kismo")
 	static FString RemoveGraphNode(UObject* Asset, FName GraphName, FName Node);
 
+	/** Everything of a Blueprint that is not in its graphs, as JSON in the shape of a kismo_apply job: parent class
+	 *  ("create"), "variables" (with defaults that differ from zero), "functions" (inputs, outputs, pure),
+	 *  "dispatchers", "components" (class, parent, settings that differ from the class default; native components of the
+	 *  parent with changed settings without a class) and class "defaults" that differ from the parent. Returns the JSON,
+	 *  or "Error: ...". */
+	UFUNCTION(BlueprintCallable, Category = "Kismo")
+	static FString ExportMembers(UBlueprint* Blueprint);
+
 	/** Types a value into an input pin (number, bool, string, name, enum entry or its display name, struct text like
 	 *  (X=1,Y=2,Z=3), an object or class path, or text for text pins). Validated by the graph like the editor does.
 	 *  Returns "ok: ..." or "Error: ...". */
