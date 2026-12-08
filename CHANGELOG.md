@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-08)
 
 - MCP server (`python/kismo_mcp.py`, stdio, no dependencies): `kismo_status`, `kismo_list_graphs`, `kismo_export`,
   `kismo_apply`, `kismo_compile`. Tested with the official MCP Python SDK client.
