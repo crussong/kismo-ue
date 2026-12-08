@@ -9,7 +9,10 @@
       "text": "hello_graph.txt",
       "create": "/Script/Engine.Actor",
       "variables": [
-        {"name": "bSaidHello", "type": "bool"}
+        {
+          "name": "bSaidHello",
+          "type": "bool"
+        }
       ]
     },
     "hello_widget": {
@@ -23,6 +26,39 @@
       "kind": "graph",
       "graph": "EventGraph",
       "text": "hello_widget_graph.txt"
+    },
+    "insert_print": {
+      "asset": "/Game/KismoExample/BP_KismoHello",
+      "kind": "patch",
+      "graph": "EventGraph",
+      "ops": [
+        {
+          "add_file": "new_print.txt"
+        },
+        {
+          "unlink": [
+            "K2Node_CallFunction_0.then"
+          ]
+        },
+        {
+          "link": [
+            "K2Node_CallFunction_0.then",
+            "NewPrint.execute"
+          ]
+        },
+        {
+          "link": [
+            "NewPrint.then",
+            "K2Node_VariableSet_0.execute"
+          ]
+        },
+        {
+          "set": [
+            "NewPrint.InString",
+            "Inserted by a patch"
+          ]
+        }
+      ]
     }
   }
 }

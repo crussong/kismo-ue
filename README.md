@@ -6,8 +6,8 @@
 
 Kismo is a small editor plugin plus a Python driver that let a script do what you do by hand in the Blueprint
 editor: select all, copy, delete, paste, compile, read the errors and save. Your graphs live as text or as Python,
-and can be exported, generated, diffed, reviewed and re-applied in seconds: headless with the editor closed, or
-live in the open editor. An MCP server gives AI agents the same tools directly.
+and can be exported, outlined, diffed, patched, rendered to pictures and re-applied in seconds: headless with the
+editor closed, or live in the open editor. An MCP server gives AI agents the same tools directly.
 
 It was born in a game-modding project where an AI coding agent writes the Blueprints. Instead of a human pasting
 text into the editor and reading the errors back, the agent runs one command and reads the compiler output itself.
@@ -34,8 +34,9 @@ Python (`unreal.KismoLibrary`).
 | Part | What it does |
 |---|---|
 | `Kismo/` | The editor plugin (C++, editor-only, no runtime code). |
-| `python/kismo_apply.py` | The driver. Starts `UnrealEditor-Cmd` headless and runs jobs from a JSON config: create the asset, add variables, replace a graph or widget tree, compile, print messages, save only with 0 errors. With `--export` it goes the other way and writes assets out as text. |
-| `python/kismo_mcp.py` | An MCP server for AI agents (Claude Code, Codex, Cursor, ...): list, export, apply and compile Blueprints as tools, in the open editor or headless. |
+| `python/kismo_apply.py` | The driver. Starts `UnrealEditor-Cmd` headless and runs jobs from a JSON config: create the asset, add variables, replace or patch a graph, replace a widget tree, compile, print messages, save only with 0 errors. `--export` writes assets out as text, `--render` as pictures. |
+| `python/kismo_describe.py` | Turns copy/paste text into a short outline (about 20 times smaller), and diffs two versions node by node. Plain Python, no editor. |
+| `python/kismo_mcp.py` | An MCP server for AI agents (Claude Code, Codex, Cursor, ...): read, outline, diff, patch, apply, compile and look at Blueprints as tools, in the open editor or headless. |
 | `python/kismo_nodes.py` | Builds node text in Python: events, function calls, branches, variables, loops, Print String. |
 | `python/kismo_widgets.py` | Builds UMG widget-tree text in Python: text, borders, boxes, buttons, size boxes, slots, colors. |
 | `examples/hello/` | An actor Blueprint and a widget Blueprint with its graph, from Python to compiled assets. |
@@ -54,6 +55,14 @@ Python (`unreal.KismoLibrary`).
 | `add_array_member_variable(bp, name, category, sub)` | The same, as an array |
 | `add_object_member_variable(bp, name, class_path)` | A variable of an object type, e.g. `/Script/Engine.Actor` |
 | `add_struct_member_variable(bp, name, struct_path, array)` | A variable of a struct type, e.g. `/Script/CoreUObject.Vector` |
+| `add_graph_nodes(bp, graph, text)` | Ctrl+V without deleting anything. Returns `(imported, names)` |
+| `list_graph_nodes(bp, graph)` | The node names of a graph |
+| `link_pins(bp, graph, a, pin_a, b, pin_b)` | Dragging a wire between two pins (with the editor's rules and conversions) |
+| `unlink_pins(bp, graph, a, pin_a, b, pin_b)` | Alt+click on a pin, or breaking one wire (`b` = None: all of the pin's wires) |
+| `remove_graph_node(bp, graph, node)` | Selecting a node and pressing Del |
+| `set_pin_default(bp, graph, node, pin, value)` | Typing a value into an input pin (checked like the editor's input boxes) |
+| `render_widget(widget_bp, png, w, h, background)` | Looking at the widget in game: renders it, Construct included, to a PNG |
+| `render_graph(bp, graph, png, max_size)` | A screenshot of the whole graph as the graph editor shows it |
 | `compile_with_log(bp)` | Compile, then read the Compiler Results tab |
 
 ## Install
@@ -108,7 +117,7 @@ The two jobs run in this order on purpose: the graph reads the widget `Title`, w
 compiled.
 
 The config format is documented at the top of `python/kismo_apply.py`. Job kinds are `graph`, `widget`,
-`variables` and `override`. The exit code is 0 only when every job compiled and saved, so it works in scripts and CI.
+`patch`, `variables` and `override`. The exit code is 0 only when every job compiled and saved, so it works in scripts and CI.
 
 ## Export: the way back
 
@@ -126,6 +135,71 @@ the config's jobs instead, as `out/<job>.txt`. Engine and plugin content (`/Engi
 The round trip is lossless: we exported the engine's `BP_Sky_Sphere` (122 nodes in three graphs, two of them
 functions), rebuilt every graph of a copy from that text, and the copy compiled with 0 errors and exported again
 identical in every node, property, pin value and link.
+
+## Reading: outlines and diffs
+
+Exported text is complete but long: the engine's `BP_Sky_Sphere` function `RefreshMaterial` is 225 KB. An outline
+of the same graph is 10 KB, and still names every node, every exec wire, where every input comes from and every
+value typed into a pin:
+
+```
+$ python python/kismo_describe.py out/BP_Hello.EventGraph.txt
+# out/BP_Hello.EventGraph.txt (7 nodes)
+K2Node_Event_0: Event ReceiveBeginPlay
+  then -> K2Node_CallFunction_0
+K2Node_CallFunction_0: Call PrintString [KismetSystemLibrary]
+  then -> K2Node_VariableSet_0
+  InString = "Hello from Kismo"
+K2Node_VariableSet_0: Set bSaidHello
+  bSaidHello = true
+...
+```
+
+Widget trees come out as an indented hierarchy with each widget's changed properties and slot settings.
+`--diff old.txt new.txt` compares two versions node by node: `+` new nodes, `-` removed ones, `~` changed ones with
+the lines that changed.
+
+## Patching: change part of a graph
+
+Replacing a graph rewrites all of it. A patch job changes only what it names and leaves hand-made nodes alone. Its
+ops run in order, on the node names the outline shows:
+
+```json
+"insert_print": {
+  "asset": "/Game/KismoExample/BP_KismoHello",
+  "kind": "patch",
+  "graph": "EventGraph",
+  "ops": [
+    {"add_file": "new_print.txt"},
+    {"unlink": ["K2Node_CallFunction_0.then"]},
+    {"link": ["K2Node_CallFunction_0.then", "NewPrint.execute"]},
+    {"link": ["NewPrint.then", "K2Node_VariableSet_0.execute"]},
+    {"set": ["NewPrint.InString", "Inserted by a patch"]}
+  ]
+}
+```
+
+This is the job `insert_print` in `examples/hello` (`make_patch.py` writes `new_print.txt`).
+
+- `add` (text) or `add_file` pastes nodes. Later ops use the snippet's own node names. Pasted nodes that would land
+  on existing ones are moved below them; `"at": [x, y]` puts them somewhere specific.
+- `link` wires two pins with the editor's rules, including its automatic conversions (a bool into a string pin gets
+  a To String node). `unlink` with one pin breaks all of its wires, with two pins just that one.
+- `remove` deletes a node. `set` types a value into an unwired input pin: numbers, `true`/`false`, enum entries,
+  structs like `(X=1,Y=2,Z=3)`, object paths, text.
+- Then it compiles and saves with 0 errors. If any op fails or the compile has errors, nothing is saved, and the
+  asset is reloaded from disk, so an open editor doesn't keep a half-patched Blueprint either.
+
+## Pictures
+
+`--render DIR --asset ...` writes PNGs: a widget Blueprint as it looks at runtime (its Construct runs, so text set
+there shows), and every graph framed around all its nodes, as the graph editor draws it. Pictures are how an agent
+checks a layout, and how a human reviews a generated graph without opening the editor.
+
+![A patched graph rendered by Kismo: the new Print String sits below the others, wired in between](docs/graph-render.png)
+
+Rendering needs a real renderer, so headless it starts the full editor off screen instead of `UnrealEditor-Cmd`
+(about 15 seconds). In a live editor it takes about a second.
 
 ## Writing graphs
 
@@ -159,19 +233,30 @@ identical in every node, property, pin value and link.
   removes it.
 - **Git Bash rewrites `/Game/...`.** MSYS turns arguments like `/Game/UI/WBP_Menu` into
   `C:/Program Files/Git/Game/UI/WBP_Menu`. The driver undoes that; other tools may need `MSYS_NO_PATHCONV=1`.
+- **Pasted nodes rename existing ones.** If a pasted node's name is taken, the editor renames the node that was
+  already there, so links aimed at the old name now hit the new node. Patches give pasted nodes free names first.
+- **The editor doesn't check bools and numbers.** The graph's own default-value check accepts `maybe` for a bool
+  pin. `set` checks bools, numbers and enum entries itself and refuses values on wired pins, where they would do
+  nothing.
+- **Offscreen widget pictures come out double gamma-corrected** with the obvious settings (a near-black panel turns
+  mid-grey). Kismo renders linear and encodes sRGB once.
 - **5.3's Python can't add variables.** There is no `add_member_variable` and no way to describe an array type,
   which is why Kismo has its own `Add*MemberVariable` functions.
 
 ## Using it with an AI coding agent (MCP)
 
-`python/kismo_mcp.py` is an MCP server (stdio, standard library only) with five tools:
+`python/kismo_mcp.py` is an MCP server (stdio, standard library only) with these tools:
 
 | Tool | What it does |
 |---|---|
 | `kismo_status` | Engine, project, whether the plugin is installed, and which route calls take |
 | `kismo_list_graphs` | An asset's graphs with node counts, its parent class, its widget count |
+| `kismo_describe` | Outlines of graphs and widget trees (from assets or text) |
+| `kismo_diff` | What changed: old text against new text or the asset as it is now |
 | `kismo_export` | Graphs and widget trees as copy/paste text, inline or as files |
-| `kismo_apply` | Jobs like in `kismo.json` (create, variables, graph, widget, override), with the text inline or as a file; compiles, reports, saves only with 0 errors |
+| `kismo_render` | Pictures of widgets and graphs, returned as images the agent can look at |
+| `kismo_patch` | Change part of a graph (add, link, unlink, remove, set), with rollback on failure |
+| `kismo_apply` | Jobs like in `kismo.json` (create, variables, graph, widget, patch, override), with the text inline or as a file; compiles, reports, saves only with 0 errors |
 | `kismo_compile` | Compile one Blueprint and list every message, optionally save |
 
 Register it with your agent. For Claude Code, a `.mcp.json` in your project:
@@ -203,9 +288,10 @@ Other agents take the same command and arguments in their own MCP config. `--con
 
 `--mode live` or `--mode headless` (or `KISMO_MODE`) forces a route.
 
-The loop that works: the agent exports what is there, writes or generates the new text (by hand or with
-`kismo_nodes.py`), applies it, reads the compiler messages and refused nodes, fixes and applies again. A human
-only looks at the result.
+The loop that works: the agent reads what is there (`kismo_describe`), changes it (`kismo_patch` for a few nodes,
+`kismo_apply` for a whole graph or widget tree, by hand or generated with `kismo_nodes.py`), reads the compiler
+messages and refused nodes, checks the result with `kismo_diff` and `kismo_render`, and fixes until it is right.
+A human only looks at the result.
 
 Without MCP, the same loop works with `kismo_apply.py` on the command line.
 
@@ -215,8 +301,7 @@ Without MCP, the same loop works with `kismo_apply.py` on the command line.
 - Editor-only. Nothing of Kismo ends up in a packaged game.
 - The MCP server is tested with the official MCP Python SDK client. Live mode uses the engine's own
   `remote_execution.py` and reaches editors on this PC only.
-- Replacing a graph replaces **all** of its nodes (a function keeps its entry node). Keep hand-made nodes in a
-  separate graph or function, or export first and edit the text.
+- Replacing a graph replaces **all** of its nodes (a function keeps its entry node). To change only some, patch.
 - Export and apply work on graphs and widget trees. Variables, function signatures and components are not part of
   the text; add variables with the `variables` list of a job.
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- Outlines: `kismo_describe.py` turns graph and widget text into a short outline (about 20 times smaller: node
+  names, exec flow, data sources, typed values; widget hierarchy with properties and slots) and diffs two versions
+  node by node. MCP tools `kismo_describe` and `kismo_diff`.
+- Patching: job kind `patch` and MCP tool `kismo_patch` change part of a graph: add nodes, link and unlink pins,
+  remove nodes, set pin values. Pasted nodes get free names and a free spot. A failed patch or compile saves
+  nothing and reloads the asset. Plugin: `AddGraphNodes`, `ListGraphNodes`, `LinkPins`, `UnlinkPins`,
+  `RemoveGraphNode`, `SetPinDefault`.
+- Pictures: `--render` and MCP tool `kismo_render` render widget Blueprints as at runtime and graphs as the graph
+  editor shows them, to PNG; the MCP tool returns them as images. Plugin: `RenderWidget`, `RenderGraph`.
+- A failed compile in a live editor reloads the saved version, so the editor doesn't keep a broken Blueprint.
+
 ## 0.3.0 (2026-12-08)
 
 - MCP server (`python/kismo_mcp.py`, stdio, no dependencies): `kismo_status`, `kismo_list_graphs`, `kismo_export`,
