@@ -461,6 +461,32 @@ Without MCP, the same loop works with `kismo_apply.py` on the command line.
   components inherited from a parent Blueprint.
 - Materials: material graphs only, not material functions or material instances.
 
+## Support Kismo
+
+**Powerful tools should be accessible to everyone.**
+
+Kismo is free, open source, and independently developed. It was built to challenge the limitations of traditional Blueprint workflows and bring programmable, automated, and AI-assisted development to Unreal Engine.
+
+If Kismo saves you development time, simplifies your workflow, or enables new possibilities for your projects, consider supporting its continued development.
+
+Your sponsorship helps fund:
+
+- Expanded Unreal Engine version compatibility
+- New Blueprint and asset manipulation capabilities
+- Advanced automation and AI integration
+- Performance and reliability improvements
+- Documentation, examples, and tutorials
+- Long-term development and maintenance
+
+Sponsorship is entirely voluntary. Kismo remains free to use, modify, and integrate into personal and commercial projects under the MIT license.
+
+Even if you cannot contribute financially, starring the repository, sharing Kismo, reporting issues, or contributing code helps the project grow.
+
+**Build more. Wire less. Support open source.**
+
+[![Sponsor Kismo](https://img.shields.io/badge/Sponsor-Kismo-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/crussong)
+[![Star this repository](https://img.shields.io/github/stars/crussong/kismo-ue?style=for-the-badge&logo=github&label=Star%20on%20GitHub)](https://github.com/crussong/kismo-ue/)
+
 ## License
 
 MIT, see `LICENSE`. Kismo contains no engine code; it calls the engine's editor API.
