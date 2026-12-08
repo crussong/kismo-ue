@@ -29,7 +29,7 @@ Config (JSON, paths relative to the config file):
       "jobs": {
         "hello": {
           "asset": "/Game/KismoExample/BP_Hello",
-          "kind": "graph",                                   # graph | widget | override
+          "kind": "graph",                                   # graph | widget | variables | override
           "graph": "EventGraph",                             # graph name (kind graph), or the parent function (override)
           "text": "hello_graph.txt",                         # paste text (graph, widget), or the custom event (override)
           "create": "/Script/Engine.Actor",                  # optional: create the asset with this parent class if missing
@@ -89,10 +89,6 @@ def run_outside():
     project = os.path.normpath(os.path.join(base, project))
     if not os.path.isfile(project):
         sys.exit("Project not found: " + project)
-    ue_cmd = os.path.join(engine, "Engine", "Binaries", "Win64", "UnrealEditor-Cmd.exe")
-    if not os.path.isfile(ue_cmd):
-        sys.exit("UnrealEditor-Cmd.exe not found: " + ue_cmd)
-
     all_jobs = cfg.get("jobs", {})
     names = args.jobs or ([] if args.asset else list(all_jobs))
     unknown = [n for n in names if n not in all_jobs]
@@ -117,12 +113,33 @@ def run_outside():
                 sys.exit("Job %s: text file not found: %s" % (n, j["text"]))
         jobs.append(j)
     for a in args.asset:
-        # Git Bash (MSYS) turns /Game/X into C:/Program Files/Git/Game/X; take the asset path back out.
-        m = re.match(r"^[A-Za-z]:[\\/].*?([\\/](?:Game|Engine)[\\/].*)$", a)
-        if m:
-            a = m.group(1).replace("\\", "/")
+        a = asset_from_arg(a)
         jobs.append({"name": a.rsplit("/", 1)[1], "mode": "export_asset", "asset": a, "out_dir": out_dir})
 
+    ok, lines = run_headless(engine, project, jobs)
+    for line in lines:
+        print(line)
+    sys.exit(0 if ok else 1)
+
+
+def is_error(msg):
+    return msg.startswith("ERROR") or msg.startswith("Error")
+
+
+def asset_from_arg(a):
+    """Git Bash (MSYS) turns /Game/X into C:/Program Files/Git/Game/X; take the asset path back out."""
+    m = re.match(r"^[A-Za-z]:[\\/].*?([\\/](?:Game|Engine)[\\/].*)$", a)
+    return m.group(1).replace("\\", "/") if m else a
+
+
+def run_headless(engine, project, jobs):
+    """Start UnrealEditor-Cmd with this script and the job list. Returns (ok, Kismo's output lines).
+    Takes about half a minute per call, most of it editor start-up, so batch jobs into one call."""
+    ue_cmd = os.path.join(engine, "Engine", "Binaries", "Win64", "UnrealEditor-Cmd.exe")
+    if not os.path.isfile(ue_cmd):
+        return False, ["ERROR UnrealEditor-Cmd.exe not found: " + ue_cmd]
+    if not os.path.isfile(project):
+        return False, ["ERROR project not found: " + project]
     fd, job_file = tempfile.mkstemp(prefix="kismo_", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(jobs, f)
@@ -130,36 +147,43 @@ def run_outside():
     try:
         p = subprocess.run([ue_cmd, project, "-run=pythonscript", "-script=" + os.path.abspath(__file__),
                             "-unattended", "-nop4", "-nosplash", "-stdout"],
-                           capture_output=True, text=True, encoding="cp1252", errors="replace", env=env)
+                           capture_output=True, text=True, encoding="cp1252", errors="replace", env=env,
+                           stdin=subprocess.DEVNULL)
     finally:
         os.remove(job_file)
 
-    ok, seen = True, False
+    ok, seen, out = True, False, []
     for line in p.stdout.splitlines():
         if "Warning/Error Summary" in line:
             break  # the editor repeats every warning in a summary at the end
         if TAG in line:
             seen = True
             msg = line.split(TAG, 1)[1].strip()
-            print(msg)
-            if msg.startswith("ERROR") or msg.startswith("Error"):
+            out.append(msg)
+            if is_error(msg):
                 ok = False
         elif "Traceback" in line or "LogPython: Error" in line:
-            print(line.strip())
+            out.append(line.strip())
             ok = False
     if not seen:
-        print("The editor printed nothing from Kismo. Is the plugin (and Python Editor Script Plugin) enabled in the "
-              "project? Last lines of the editor output:")
-        print("\n".join(p.stdout.splitlines()[-15:]))
+        out.append("ERROR the editor printed nothing from Kismo. Is the plugin (and Python Editor Script Plugin) "
+                   "enabled in the project? Last lines of the editor output:")
+        out.extend(p.stdout.splitlines()[-15:])
         ok = False
-    sys.exit(0 if ok else 1)
+    return ok, out
 
 
 # ---------------------------------------------------------------------------------------------------------------
 # Inside the editor
 # ---------------------------------------------------------------------------------------------------------------
+_SINK = None  # a list while run_jobs runs in a live editor: messages are collected instead of logged
+
+
 def log(m):
-    ue.log_warning(TAG + " " + m)
+    if _SINK is not None:
+        _SINK.append(m)
+    else:
+        ue.log_warning(TAG + " " + m)
 
 
 def find_asset(path):
@@ -263,59 +287,125 @@ def export_job(j):
             log("%s/Designer: %d widgets -> %s" % (name, n, out))
 
 
-def run_inside():
+def parent_of(path):
+    """The parent class from the asset registry tag (ParentClass is not exposed to Python), or '?'."""
+    try:
+        data = ue.EditorAssetLibrary.find_asset_data(path)
+        tag = data.get_tag_value("ParentClass")
+        tag = str(tag) if tag else "?"
+        m = re.search(r"'([^']+)'", tag)  # /Script/CoreUObject.Class'/Script/Engine.Actor' -> /Script/Engine.Actor
+        return m.group(1) if m else tag
+    except Exception:
+        return "?"
+
+
+def close_editors(bp):
+    """In a live editor, close the asset's editor tabs before its graphs are replaced under them."""
+    if hasattr(ue, "AssetEditorSubsystem"):
+        try:
+            ue.get_editor_subsystem(ue.AssetEditorSubsystem).close_all_editors_for_asset(bp)
+        except Exception:
+            pass
+
+
+def run_jobs(jobs, sink=None):
+    """Run a job list inside the editor. With sink (a list), messages go there instead of the log."""
+    global _SINK
+    _SINK = sink
+    try:
+        for j in jobs:
+            try:
+                run_job(j)
+            except Exception as e:  # one broken job must not stop the rest
+                log("ERROR %s: %s: %s" % (j.get("name", j.get("asset")), type(e).__name__, e))
+    finally:
+        _SINK = None
+    return sink
+
+
+def run_job(j):
     K = ue.KismoLibrary
-    with open(os.environ["KISMO_JOB"], encoding="utf-8") as f:
-        jobs = json.load(f)
-    for j in jobs:
-        if j.get("mode", "").startswith("export"):
-            export_job(j)
-            continue
-        kind = j.get("kind", "graph")
-        name = j["asset"].rsplit("/", 1)[1]
-        log("--- %s (%s %s)" % (j["name"], name, kind))
-        bp = load_or_create(j)
+    mode = j.get("mode", "")
+    if mode.startswith("export"):
+        export_job(j)
+        return
+    if mode in ("list_graphs", "compile"):
+        bp = find_asset(j["asset"])
         if not bp:
             log("ERROR %s not found" % j["asset"])
-            continue
-        add_variables(bp, j)
-
-        if kind == "override":
-            log("%s/%s: %s" % (name, j["graph"], K.add_override_forwarder(bp, j["graph"], j["text"])))
-        elif kind == "graph":
-            with open(j["text"], encoding="utf-8") as f:
-                text = f.read()
-            want = len(re.findall(r"^Begin Object Class=", text, re.M))
-            # Empty and compile first. Otherwise the class still has the old functions, and the editor renames pasted
-            # custom events that share their names (MyEvent -> MyEvent_0), breaking everything that calls them.
-            first = K.replace_graph_nodes(bp, j["graph"], "")
-            K.compile_with_log(bp)
-            got, _, imported = K.replace_graph_nodes(bp, j["graph"], text)
-            removed = first[1]
-            if got < 0:
-                log("ERROR %s has no graph %s (graphs: %s)" % (name, j["graph"], ", ".join(K.list_graphs(bp))))
-                continue
-            log("%s/%s: %d old nodes removed, %d of %d imported" % (name, j["graph"], removed, got, want))
-            if got != want:
-                log("ERROR %d nodes refused by the editor (e.g. BlueprintInternalUseOnly)" % (want - got))
-                have = set(str(x) for x in imported)
-                for cls_, nm in re.findall(r'^Begin Object Class=(\S+) Name="([^"]+)"', text, re.M):
-                    if nm not in have:
-                        log("  missing: %s %s" % (cls_, nm))
-        elif kind == "widget":
-            with open(j["text"], encoding="utf-8") as f:
-                text = f.read()
-            got = K.replace_widget_tree(bp, text)
-            log("%s/Designer: %d widgets imported" % (name, got))
-            if got <= 0:
-                log("ERROR no widgets imported")
+        elif mode == "list_graphs":
+            kind = "WidgetBlueprint" if isinstance(bp, ue.WidgetBlueprint) else "Blueprint"
+            log("%s: %s, parent %s" % (j["asset"], kind, parent_of(j["asset"])))
+            for g in K.list_graphs(bp):
+                n, _ = K.export_graph_nodes(bp, g)
+                log("  graph %s: %d nodes" % (g, n))
+            if kind == "WidgetBlueprint":
+                n, _ = K.export_widget_tree(bp)
+                log("  widget tree: %d widgets" % n)
         else:
-            log("ERROR unknown kind %s" % kind)
-            continue
-        compile_and_save(bp, name)
+            log("--- compile %s" % j["asset"])
+            if j.get("save"):
+                compile_and_save(bp, j["asset"].rsplit("/", 1)[1])
+            else:
+                msgs = K.compile_with_log(bp)
+                for m in msgs:
+                    if not m.startswith("Note"):
+                        log(m)
+                log("%d errors (not saved)" % len([m for m in msgs if is_error(m)]))
+        return
+    kind = j.get("kind", "graph")
+    name = j["asset"].rsplit("/", 1)[1]
+    log("--- %s (%s %s)" % (j["name"], name, kind))
+    bp = load_or_create(j)
+    if not bp:
+        log("ERROR %s not found" % j["asset"])
+        return
+    close_editors(bp)
+    add_variables(bp, j)
+
+    if kind == "variables":
+        pass  # only the variables above, then compile and save
+    elif kind == "override":
+        log("%s/%s: %s" % (name, j["graph"], K.add_override_forwarder(bp, j["graph"], j["text"])))
+    elif kind == "graph":
+        with open(j["text"], encoding="utf-8") as f:
+            text = f.read()
+        want = len(re.findall(r"^Begin Object Class=", text, re.M))
+        # Empty and compile first. Otherwise the class still has the old functions, and the editor renames pasted
+        # custom events that share their names (MyEvent -> MyEvent_0), breaking everything that calls them.
+        first = K.replace_graph_nodes(bp, j["graph"], "")
+        K.compile_with_log(bp)
+        got, _, imported = K.replace_graph_nodes(bp, j["graph"], text)
+        removed = first[1]
+        if got < 0:
+            log("ERROR %s has no graph %s (graphs: %s)" % (name, j["graph"], ", ".join(K.list_graphs(bp))))
+            return
+        log("%s/%s: %d old nodes removed, %d of %d imported" % (name, j["graph"], removed, got, want))
+        if got != want:
+            log("ERROR %d nodes refused by the editor (e.g. BlueprintInternalUseOnly)" % (want - got))
+            have = set(str(x) for x in imported)
+            for cls_, nm in re.findall(r'^Begin Object Class=(\S+) Name="([^"]+)"', text, re.M):
+                if nm not in have:
+                    log("  missing: %s %s" % (cls_, nm))
+    elif kind == "widget":
+        with open(j["text"], encoding="utf-8") as f:
+            text = f.read()
+        got = K.replace_widget_tree(bp, text)
+        log("%s/Designer: %d widgets imported" % (name, got))
+        if got <= 0:
+            log("ERROR no widgets imported")
+    else:
+        log("ERROR unknown kind %s" % kind)
+        return
+    compile_and_save(bp, name)
 
 
-if IN_EDITOR:
+def run_inside():
+    with open(os.environ["KISMO_JOB"], encoding="utf-8") as f:
+        run_jobs(json.load(f))
+
+
+if IN_EDITOR and os.environ.get("KISMO_JOB"):
     run_inside()
 elif __name__ == "__main__":
     run_outside()

@@ -6,7 +6,8 @@
 
 Kismo is a small editor plugin plus a Python driver that let a script do what you do by hand in the Blueprint
 editor: select all, copy, delete, paste, compile, read the errors and save. Your graphs live as text or as Python,
-and can be exported, generated, diffed, reviewed and re-applied in seconds, headless, with the editor closed.
+and can be exported, generated, diffed, reviewed and re-applied in seconds: headless with the editor closed, or
+live in the open editor. An MCP server gives AI agents the same tools directly.
 
 It was born in a game-modding project where an AI coding agent writes the Blueprints. Instead of a human pasting
 text into the editor and reading the errors back, the agent runs one command and reads the compiler output itself.
@@ -34,6 +35,7 @@ Python (`unreal.KismoLibrary`).
 |---|---|
 | `Kismo/` | The editor plugin (C++, editor-only, no runtime code). |
 | `python/kismo_apply.py` | The driver. Starts `UnrealEditor-Cmd` headless and runs jobs from a JSON config: create the asset, add variables, replace a graph or widget tree, compile, print messages, save only with 0 errors. With `--export` it goes the other way and writes assets out as text. |
+| `python/kismo_mcp.py` | An MCP server for AI agents (Claude Code, Codex, Cursor, ...): list, export, apply and compile Blueprints as tools, in the open editor or headless. |
 | `python/kismo_nodes.py` | Builds node text in Python: events, function calls, branches, variables, loops, Print String. |
 | `python/kismo_widgets.py` | Builds UMG widget-tree text in Python: text, borders, boxes, buttons, size boxes, slots, colors. |
 | `examples/hello/` | An actor Blueprint and a widget Blueprint with its graph, from Python to compiled assets. |
@@ -74,7 +76,7 @@ Copy `Binaries`, `Source` and `Kismo.uplugin` from the package folder to `YourPr
 Then enable, in the project, **Kismo**, **Python Editor Script Plugin** and **Editor Scripting Utilities**
 (Edit > Plugins, or the `Plugins` list of the `.uproject`).
 
-The driver needs Python 3.8+ on your PC (standard library only).
+The driver and the MCP server need Python 3.9+ on your PC (standard library only).
 
 ## Quick start
 
@@ -105,8 +107,8 @@ The designer shows "(not constructed yet)"; in game, Construct runs and the titl
 The two jobs run in this order on purpose: the graph reads the widget `Title`, which only exists once the tree is
 compiled.
 
-The config format is documented at the top of `python/kismo_apply.py`. Job kinds are `graph`, `widget` and
-`override`. The exit code is 0 only when every job compiled and saved, so it works in scripts and CI.
+The config format is documented at the top of `python/kismo_apply.py`. Job kinds are `graph`, `widget`,
+`variables` and `override`. The exit code is 0 only when every job compiled and saved, so it works in scripts and CI.
 
 ## Export: the way back
 
@@ -160,19 +162,59 @@ identical in every node, property, pin value and link.
 - **5.3's Python can't add variables.** There is no `add_member_variable` and no way to describe an array type,
   which is why Kismo has its own `Add*MemberVariable` functions.
 
-## Using it with an AI coding agent
+## Using it with an AI coding agent (MCP)
 
-Point the agent at this README and at `kismo_nodes.py`. The loop that works:
+`python/kismo_mcp.py` is an MCP server (stdio, standard library only) with five tools:
 
-1. The agent writes or changes the generator (Python) and regenerates the text.
-2. It runs `kismo_apply.py` and reads the output.
-3. On errors or refused nodes it fixes the generator and repeats. A human only opens the editor to look at the
-   result.
+| Tool | What it does |
+|---|---|
+| `kismo_status` | Engine, project, whether the plugin is installed, and which route calls take |
+| `kismo_list_graphs` | An asset's graphs with node counts, its parent class, its widget count |
+| `kismo_export` | Graphs and widget trees as copy/paste text, inline or as files |
+| `kismo_apply` | Jobs like in `kismo.json` (create, variables, graph, widget, override), with the text inline or as a file; compiles, reports, saves only with 0 errors |
+| `kismo_compile` | Compile one Blueprint and list every message, optionally save |
+
+Register it with your agent. For Claude Code, a `.mcp.json` in your project:
+
+```json
+{
+  "mcpServers": {
+    "kismo": {
+      "command": "python",
+      "args": ["C:/path/to/kismo-ue/python/kismo_mcp.py",
+               "--engine", "C:/Program Files/Epic Games/UE_5.3",
+               "--project", "C:/path/to/MyGame/MyGame.uproject"]
+    }
+  }
+}
+```
+
+Other agents take the same command and arguments in their own MCP config. `--config kismo.json` works instead of
+`--engine` and `--project`.
+
+**Two routes, picked per call:**
+
+- **Live:** if the editor has the project open with **Remote Execution** enabled (Project Settings > Plugins >
+  Python > Enable Remote Execution, then restart the editor), calls run inside it and take about a second. The
+  editor shows every change at once. Kismo closes an asset's editor tabs before it replaces its graphs.
+- **Headless:** otherwise every call starts `UnrealEditor-Cmd`, about 10 to 30 seconds. Batch jobs into one
+  `kismo_apply` call. Don't keep the project open in an editor without Remote Execution meanwhile; Kismo warns when
+  it sees one running.
+
+`--mode live` or `--mode headless` (or `KISMO_MODE`) forces a route.
+
+The loop that works: the agent exports what is there, writes or generates the new text (by hand or with
+`kismo_nodes.py`), applies it, reads the compiler messages and refused nodes, fixes and applies again. A human
+only looks at the result.
+
+Without MCP, the same loop works with `kismo_apply.py` on the command line.
 
 ## Limits
 
 - Tested on UE 5.3, Win64 only. Other 5.x versions will likely need small changes; reports and PRs are welcome.
 - Editor-only. Nothing of Kismo ends up in a packaged game.
+- The MCP server is tested with the official MCP Python SDK client. Live mode uses the engine's own
+  `remote_execution.py` and reaches editors on this PC only.
 - Replacing a graph replaces **all** of its nodes (a function keeps its entry node). Keep hand-made nodes in a
   separate graph or function, or export first and edit the text.
 - Export and apply work on graphs and widget trees. Variables, function signatures and components are not part of

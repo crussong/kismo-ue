@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- MCP server (`python/kismo_mcp.py`, stdio, no dependencies): `kismo_status`, `kismo_list_graphs`, `kismo_export`,
+  `kismo_apply`, `kismo_compile`. Tested with the official MCP Python SDK client.
+- Live route: with Remote Execution enabled in the open editor, calls run inside it in about a second, and the
+  editor shows the changes at once. Otherwise headless as before.
+- Driver: new job kind `variables` (add variables only, then compile and save), and `run_jobs`/`run_headless` as
+  functions for other tools. A broken job no longer stops the jobs after it.
+
 ## 0.2.0 (2026-12-08)
 
 - Export: `ExportGraphNodes` and `ExportWidgetTree` in the plugin, `--export DIR` in the driver, for job assets or
