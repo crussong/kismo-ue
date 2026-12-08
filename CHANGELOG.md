@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1 (2026-12-08)
+
+- Fix: when the editor refused nodes on import (a typo in a function name, or a function Blueprints may not call), a
+  graph job reported an error but still counted as compiled, so `--check` said "compiles" and a real run saved the
+  incomplete graph. Refused nodes now count as errors: nothing is saved, the check fails, and each missing node names
+  the function it calls (`calls Sine on KismetMathLibrary: no such function, or one Blueprints may not call`).
+
 ## 0.5.0 (2026-12-08)
 
 - Blueprints from zero: jobs add variables (types as text, with defaults), functions with inputs and outputs (pure

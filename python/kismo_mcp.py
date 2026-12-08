@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 import kismo_apply  # noqa: E402  (outside the editor this only defines functions)
 import kismo_describe  # noqa: E402
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 PROTOCOL = "2025-06-18"
 CFG = {"engine": None, "project": None, "mode": "auto"}
 

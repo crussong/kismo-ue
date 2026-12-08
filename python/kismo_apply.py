@@ -414,11 +414,11 @@ def discard(asset, name, existed):
         log("  %s could not be restored (%s); the editor holds the unsaved version" % (name, e))
 
 
-def compile_and_save(bp, name, existed=True, dry=False, graphs=()):
+def compile_and_save(bp, name, existed=True, dry=False, graphs=(), refused=0):
     """Compile, print warnings and errors and hints for the given graphs, then save (0 errors), or throw the changes
-    away (errors, or a dry run)."""
+    away (errors, or a dry run). Nodes the editor refused on import count as errors: the graph is incomplete."""
     msgs = ue.KismoLibrary.compile_with_log(bp)
-    errors = [m for m in msgs if m.startswith("Error")]
+    errors = [m for m in msgs if m.startswith("Error")] + ["refused node"] * refused
     for m in msgs:
         if not m.startswith("Note"):
             log(m)
@@ -784,6 +784,7 @@ def run_job(j):
     elif kind == "override":
         log("%s/%s: %s" % (name, j["graph"], K.add_override_forwarder(bp, j["graph"], j["text"])))
     elif kind == "graph":
+        refused = 0
         with open(j["text"], encoding="utf-8") as f:
             text = f.read()
         want = len(re.findall(r"^Begin Object Class=", text, re.M))
@@ -800,11 +801,12 @@ def run_job(j):
             return
         log("%s/%s: %d old nodes removed, %d of %d imported" % (name, j["graph"], removed, got, want))
         if got != want:
-            log("ERROR %d nodes refused by the editor (e.g. BlueprintInternalUseOnly)" % (want - got))
+            refused = want - got
+            log("ERROR %d nodes refused by the editor" % refused)
             have = set(str(x) for x in imported)
             for cls_, nm in re.findall(r'^Begin Object Class=(\S+) Name="([^"]+)"', text, re.M):
                 if nm not in have:
-                    log("  missing: %s %s" % (cls_, nm))
+                    log("  missing: %s %s%s" % (cls_, nm, refused_reason(text, nm)))
     elif kind == "widget":
         with open(j["text"], encoding="utf-8") as f:
             text = f.read()
@@ -816,7 +818,20 @@ def run_job(j):
         log("ERROR unknown kind %s" % kind)
         discard(bp, name, existed)
         return
-    compile_and_save(bp, name, existed=existed, dry=dry, graphs=graphs)
+    compile_and_save(bp, name, existed=existed, dry=dry, graphs=graphs, refused=refused if kind == "graph" else 0)
+
+
+def refused_reason(text, node):
+    """Why the editor may have refused a node: the function it calls, for a typo or a function Blueprints can't call."""
+    m = re.search(r'^Begin Object Class=\S+ Name="%s".*?^End Object' % re.escape(node), text, re.M | re.S)
+    if not m:
+        return ""
+    ref = re.search(r"(?:FunctionReference|EventReference)=\((?:MemberParent=[^']*'([^']+)'\"?,)?MemberName=\"([^\"]+)\"",
+                    m.group(0))
+    if not ref:
+        return ""
+    owner = ref.group(1).rsplit(".", 1)[-1] if ref.group(1) else "this Blueprint"
+    return " (calls %s on %s: no such function, or one Blueprints may not call)" % (ref.group(2), owner)
 
 
 def make_type(j, dry):
