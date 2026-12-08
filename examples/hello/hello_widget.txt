@@ -1,0 +1,94 @@
+Begin Object Class=/Script/UMG.Overlay Name="Root" ExportPath="/Script/UMG.Overlay'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Root'"
+   Begin Object Class=/Script/UMG.OverlaySlot Name="OverlaySlot_0" ExportPath="/Script/UMG.OverlaySlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Root.OverlaySlot_0'"
+   End Object
+   Begin Object Name="OverlaySlot_0" ExportPath="/Script/UMG.OverlaySlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Root.OverlaySlot_0'"
+      HorizontalAlignment=HAlign_Center
+      VerticalAlignment=VAlign_Center
+      Parent="/Script/UMG.Overlay'Root'"
+      Content="/Script/UMG.Border'Panel'"
+   End Object
+   Slots(0)="/Script/UMG.OverlaySlot'OverlaySlot_0'"
+   bIsVariable=False
+   bExpandedInDesigner=True
+End Object
+Begin Object Class=/Script/UMG.Border Name="Panel" ExportPath="/Script/UMG.Border'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Panel'"
+   Begin Object Class=/Script/UMG.BorderSlot Name="BorderSlot_0" ExportPath="/Script/UMG.BorderSlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Panel.BorderSlot_0'"
+   End Object
+   Begin Object Name="BorderSlot_0" ExportPath="/Script/UMG.BorderSlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Panel.BorderSlot_0'"
+      Parent="/Script/UMG.Border'Panel'"
+      Content="/Script/UMG.VerticalBox'Column'"
+   End Object
+   Slots(0)="/Script/UMG.BorderSlot'BorderSlot_0'"
+   BrushColor=(R=0.010960,G=0.010960,B=0.010960,A=0.920000)
+   Padding=(Left=32.000000,Top=24.000000,Right=32.000000,Bottom=24.000000)
+   Visibility=SelfHitTestInvisible
+   bIsVariable=False
+   bExpandedInDesigner=True
+End Object
+Begin Object Class=/Script/UMG.VerticalBox Name="Column" ExportPath="/Script/UMG.VerticalBox'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Column'"
+   Begin Object Class=/Script/UMG.VerticalBoxSlot Name="VerticalBoxSlot_0" ExportPath="/Script/UMG.VerticalBoxSlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Column.VerticalBoxSlot_0'"
+   End Object
+   Begin Object Class=/Script/UMG.VerticalBoxSlot Name="VerticalBoxSlot_1" ExportPath="/Script/UMG.VerticalBoxSlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Column.VerticalBoxSlot_1'"
+   End Object
+   Begin Object Class=/Script/UMG.VerticalBoxSlot Name="VerticalBoxSlot_2" ExportPath="/Script/UMG.VerticalBoxSlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Column.VerticalBoxSlot_2'"
+   End Object
+   Begin Object Name="VerticalBoxSlot_0" ExportPath="/Script/UMG.VerticalBoxSlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Column.VerticalBoxSlot_0'"
+      Padding=(Left=0.000000,Top=0.000000,Right=0.000000,Bottom=0.000000)
+      HorizontalAlignment=HAlign_Fill
+      VerticalAlignment=VAlign_Center
+      Parent="/Script/UMG.VerticalBox'Column'"
+      Content="/Script/UMG.TextBlock'Title'"
+   End Object
+   Begin Object Name="VerticalBoxSlot_1" ExportPath="/Script/UMG.VerticalBoxSlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Column.VerticalBoxSlot_1'"
+      Padding=(Left=0.000000,Top=8.000000,Right=0.000000,Bottom=0.000000)
+      HorizontalAlignment=HAlign_Fill
+      VerticalAlignment=VAlign_Center
+      Parent="/Script/UMG.VerticalBox'Column'"
+      Content="/Script/UMG.TextBlock'TextBlock_0'"
+   End Object
+   Begin Object Name="VerticalBoxSlot_2" ExportPath="/Script/UMG.VerticalBoxSlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Column.VerticalBoxSlot_2'"
+      Padding=(Left=0.000000,Top=20.000000,Right=0.000000,Bottom=0.000000)
+      HorizontalAlignment=HAlign_Left
+      VerticalAlignment=VAlign_Center
+      Parent="/Script/UMG.VerticalBox'Column'"
+      Content="/Script/UMG.Button'NiceButton'"
+   End Object
+   Slots(0)="/Script/UMG.VerticalBoxSlot'VerticalBoxSlot_0'"
+   Slots(1)="/Script/UMG.VerticalBoxSlot'VerticalBoxSlot_1'"
+   Slots(2)="/Script/UMG.VerticalBoxSlot'VerticalBoxSlot_2'"
+   bIsVariable=False
+   bExpandedInDesigner=True
+End Object
+Begin Object Class=/Script/UMG.TextBlock Name="Title" ExportPath="/Script/UMG.TextBlock'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.Title'"
+   Text=INVTEXT("(not constructed yet)")
+   Font=(FontObject="/Script/Engine.Font'/Engine/EngineFonts/Roboto.Roboto'",TypefaceFontName="Bold",Size=28,LetterSpacing=0)
+   ColorAndOpacity=(SpecifiedColor=(R=0.806952,G=0.791298,B=0.752942,A=1.000000))
+   bIsVariable=True
+End Object
+Begin Object Class=/Script/UMG.TextBlock Name="TextBlock_0" ExportPath="/Script/UMG.TextBlock'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.TextBlock_0'"
+   Text=INVTEXT("This widget and its graph were written by a script.")
+   Font=(FontObject="/Script/Engine.Font'/Engine/EngineFonts/Roboto.Roboto'",TypefaceFontName="Regular",Size=14,LetterSpacing=0)
+   ColorAndOpacity=(SpecifiedColor=(R=0.266356,G=0.262251,B=0.246201,A=1.000000))
+   bIsVariable=False
+End Object
+Begin Object Class=/Script/UMG.Button Name="NiceButton" ExportPath="/Script/UMG.Button'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.NiceButton'"
+   Begin Object Class=/Script/UMG.ButtonSlot Name="ButtonSlot_0" ExportPath="/Script/UMG.ButtonSlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.NiceButton.ButtonSlot_0'"
+   End Object
+   Begin Object Name="ButtonSlot_0" ExportPath="/Script/UMG.ButtonSlot'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.NiceButton.ButtonSlot_0'"
+      Padding=(Left=16.000000,Top=8.000000,Right=16.000000,Bottom=8.000000)
+      HorizontalAlignment=HAlign_Center
+      VerticalAlignment=VAlign_Center
+      Parent="/Script/UMG.Button'NiceButton'"
+      Content="/Script/UMG.TextBlock'TextBlock_1'"
+   End Object
+   Slots(0)="/Script/UMG.ButtonSlot'ButtonSlot_0'"
+   BackgroundColor=(R=0.025187,G=0.024158,B=0.023153,A=1.000000)
+   bIsVariable=True
+   bExpandedInDesigner=True
+End Object
+Begin Object Class=/Script/UMG.TextBlock Name="TextBlock_1" ExportPath="/Script/UMG.TextBlock'/Game/KismoExample/WBP_KismoHello.WBP_KismoHello:WidgetTree.TextBlock_1'"
+   Text=INVTEXT("Nice")
+   Font=(FontObject="/Script/Engine.Font'/Engine/EngineFonts/Roboto.Roboto'",TypefaceFontName="Bold",Size=14,LetterSpacing=0)
+   ColorAndOpacity=(SpecifiedColor=(R=0.806952,G=0.791298,B=0.752942,A=1.000000))
+   bIsVariable=False
+End Object

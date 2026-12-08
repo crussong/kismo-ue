@@ -1,0 +1,24 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "Kismo",
+	"Description": "Blueprints as code. Editor-only helpers that let a script do what Ctrl+A, Del, Ctrl+V and Compile do by hand: replace a Blueprint graph or a widget tree from copy/paste text, add member variables, compile and read every compiler message.",
+	"Category": "Editor",
+	"CreatedBy": "Kismo",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"EnabledByDefault": true,
+	"Modules": [
+		{
+			"Name": "Kismo",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	]
+}

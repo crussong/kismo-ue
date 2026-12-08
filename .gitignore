@@ -1,0 +1,5 @@
+_local/
+Binaries/
+Intermediate/
+__pycache__/
+*.pyc

@@ -1,0 +1,28 @@
+{
+  "engine": "C:/Program Files/Epic Games/UE_5.3",
+  "project": "../../../MyProject/MyProject.uproject",
+  "jobs": {
+    "hello": {
+      "asset": "/Game/KismoExample/BP_KismoHello",
+      "kind": "graph",
+      "graph": "EventGraph",
+      "text": "hello_graph.txt",
+      "create": "/Script/Engine.Actor",
+      "variables": [
+        {"name": "bSaidHello", "type": "bool"}
+      ]
+    },
+    "hello_widget": {
+      "asset": "/Game/KismoExample/WBP_KismoHello",
+      "kind": "widget",
+      "text": "hello_widget.txt",
+      "create": "/Script/UMG.UserWidget"
+    },
+    "hello_widget_graph": {
+      "asset": "/Game/KismoExample/WBP_KismoHello",
+      "kind": "graph",
+      "graph": "EventGraph",
+      "text": "hello_widget_graph.txt"
+    }
+  }
+}
