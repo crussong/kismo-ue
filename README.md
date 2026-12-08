@@ -1,5 +1,10 @@
 <p align="center"><img src="docs/logo.png" width="180" alt="Kismo logo"></p>
 
+![Unreal Engine](https://img.shields.io/badge/Unreal_Engine-5.3-313131?style=flat-square&logo=unrealengine)
+[![License](https://img.shields.io/badge/License-MIT-27864A?style=flat-square)](LICENSE)
+![Python](https://img.shields.io/badge/Python-3.9+-3776AB?style=flat-square&logo=python&logoColor=white)
+[![Sponsor Kismo](https://img.shields.io/badge/Sponsor-Kismo-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/crussong)
+
 # Kismo
 
 **Blueprints as code for Unreal Engine.**
