@@ -5,8 +5,8 @@
 **Blueprints as code for Unreal Engine.**
 
 Kismo is a small editor plugin plus a Python driver that let a script do what you do by hand in the Blueprint
-editor: select all, delete, paste, compile, read the errors and save. Your graphs live as text or as Python, and
-can be generated, diffed, reviewed and re-applied in seconds, headless, with the editor closed.
+editor: select all, copy, delete, paste, compile, read the errors and save. Your graphs live as text or as Python,
+and can be exported, generated, diffed, reviewed and re-applied in seconds, headless, with the editor closed.
 
 It was born in a game-modding project where an AI coding agent writes the Blueprints. Instead of a human pasting
 text into the editor and reading the errors back, the agent runs one command and reads the compiler output itself.
@@ -33,7 +33,7 @@ Python (`unreal.KismoLibrary`).
 | Part | What it does |
 |---|---|
 | `Kismo/` | The editor plugin (C++, editor-only, no runtime code). |
-| `python/kismo_apply.py` | The driver. Starts `UnrealEditor-Cmd` headless and runs jobs from a JSON config: create the asset, add variables, replace a graph or widget tree, compile, print messages, save only with 0 errors. |
+| `python/kismo_apply.py` | The driver. Starts `UnrealEditor-Cmd` headless and runs jobs from a JSON config: create the asset, add variables, replace a graph or widget tree, compile, print messages, save only with 0 errors. With `--export` it goes the other way and writes assets out as text. |
 | `python/kismo_nodes.py` | Builds node text in Python: events, function calls, branches, variables, loops, Print String. |
 | `python/kismo_widgets.py` | Builds UMG widget-tree text in Python: text, borders, boxes, buttons, size boxes, slots, colors. |
 | `examples/hello/` | An actor Blueprint and a widget Blueprint with its graph, from Python to compiled assets. |
@@ -43,6 +43,8 @@ Python (`unreal.KismoLibrary`).
 | Function | Like doing this by hand |
 |---|---|
 | `list_graphs(bp)` | Looking at the graph list in My Blueprint |
+| `export_graph_nodes(bp, graph)` | Ctrl+A, Ctrl+C in a graph. Returns `(count, text)` |
+| `export_widget_tree(widget_bp)` | Selecting the root widget and Ctrl+C in the designer. Returns `(count, text)` |
 | `replace_graph_nodes(bp, graph, text)` | Ctrl+A, Del, Ctrl+V in a graph. Returns `(imported, removed, imported_names)` |
 | `replace_widget_tree(widget_bp, text)` | Ctrl+A, Del, Ctrl+V in the widget designer |
 | `add_override_forwarder(bp, override, event)` | Overriding a parent function and forwarding it to a custom event |
@@ -106,6 +108,23 @@ compiled.
 The config format is documented at the top of `python/kismo_apply.py`. Job kinds are `graph`, `widget` and
 `override`. The exit code is 0 only when every job compiled and saved, so it works in scripts and CI.
 
+## Export: the way back
+
+Any Blueprint or widget Blueprint can be written out as the same text the editor puts on the clipboard, then
+edited and applied again. Handy to start from an existing asset instead of an empty one:
+
+```
+python ../../python/kismo_apply.py --config kismo.json --export out --asset /Game/UI/WBP_Menu
+```
+
+This writes `out/WBP_Menu.<Graph>.txt` for every graph with nodes (event graph, construction script, functions)
+and `out/WBP_Menu.widget.txt` for the widget tree. `--export out` without `--asset` exports the graphs and trees of
+the config's jobs instead, as `out/<job>.txt`. Engine and plugin content (`/Engine/...`) works too.
+
+The round trip is lossless: we exported the engine's `BP_Sky_Sphere` (122 nodes in three graphs, two of them
+functions), rebuilt every graph of a copy from that text, and the copy compiled with 0 errors and exported again
+identical in every node, property, pin value and link.
+
 ## Writing graphs
 
 - **From Python:** see `kismo_nodes.py` and `examples/hello/make_hello.py`. Each helper returns a node; `link()`
@@ -132,6 +151,12 @@ The config format is documented at the top of `python/kismo_apply.py`. Job kinds
 - **Pure nodes run once per consumer.** A pure node with a huge literal (a long string table, say) is evaluated
   again for every pin it feeds. In one project this bloated a Blueprint's bytecode to 40 MB; caching the value in a
   variable once brought it down to 2.3 MB.
+- **Function entry nodes can't be pasted twice.** The editor refuses a pasted entry node while the function
+  graph has one, and silently drops every link to it: the function compiles fine and does nothing. Kismo keeps
+  the graph's entry node, takes the pasted one in, moves its links, position and local variables over, and
+  removes it.
+- **Git Bash rewrites `/Game/...`.** MSYS turns arguments like `/Game/UI/WBP_Menu` into
+  `C:/Program Files/Git/Game/UI/WBP_Menu`. The driver undoes that; other tools may need `MSYS_NO_PATHCONV=1`.
 - **5.3's Python can't add variables.** There is no `add_member_variable` and no way to describe an array type,
   which is why Kismo has its own `Add*MemberVariable` functions.
 
@@ -148,7 +173,10 @@ Point the agent at this README and at `kismo_nodes.py`. The loop that works:
 
 - Tested on UE 5.3, Win64 only. Other 5.x versions will likely need small changes; reports and PRs are welcome.
 - Editor-only. Nothing of Kismo ends up in a packaged game.
-- Replacing a graph replaces **all** of its nodes. Keep hand-made nodes in a separate graph or function.
+- Replacing a graph replaces **all** of its nodes (a function keeps its entry node). Keep hand-made nodes in a
+  separate graph or function, or export first and edit the text.
+- Export and apply work on graphs and widget trees. Variables, function signatures and components are not part of
+  the text; add variables with the `variables` list of a job.
 
 ## License
 

@@ -68,30 +68,133 @@ int32 UKismoLibrary::ReplaceGraphNodes(UBlueprint* Blueprint, FName GraphName, c
 	Blueprint->Modify();
 	Graph->Modify();
 
-	// Ctrl+A, Del
+	// Ctrl+A, Del. A function graph (also the construction script) keeps its entry node: the function is defined by it,
+	// and the editor never deletes it either.
+	UK2Node_FunctionEntry* KeptEntry = nullptr;
 	TArray<UEdGraphNode*> Old = Graph->Nodes;
 	for (UEdGraphNode* Node : Old)
 	{
-		if (Node)
+		if (!Node)
 		{
-			FBlueprintEditorUtils::RemoveNode(Blueprint, Node, /*bDontRecompile=*/true);
-			++OutRemoved;
+			continue;
 		}
+		if (UK2Node_FunctionEntry* Entry = Cast<UK2Node_FunctionEntry>(Node))
+		{
+			if (!KeptEntry)
+			{
+				KeptEntry = Entry;
+				KeptEntry->Modify();
+				KeptEntry->BreakAllNodeLinks();
+				continue;
+			}
+		}
+		FBlueprintEditorUtils::RemoveNode(Blueprint, Node, /*bDontRecompile=*/true);
+		++OutRemoved;
 	}
 
-	// Ctrl+V (like FBlueprintEditor::PasteNodesHere: import, then fresh GUIDs)
+	// Ctrl+V (like FBlueprintEditor::PasteNodesHere: import, then fresh GUIDs). The editor refuses a pasted entry node
+	// while the graph has one (UK2Node_FunctionEntry::IsCompatibleWithGraph), and every link to it would be dropped.
+	// So the kept entry leaves the node list during the import and the pasted one is merged into it below.
+	if (KeptEntry)
+	{
+		Graph->Nodes.Remove(KeptEntry);
+	}
 	TSet<UEdGraphNode*> Pasted;
 	FEdGraphUtilities::ImportNodesFromText(Graph, Text, Pasted);
+	if (KeptEntry)
+	{
+		Graph->Nodes.Add(KeptEntry);
+	}
+	TArray<UK2Node_FunctionEntry*> PastedEntries;
 	for (UEdGraphNode* Node : Pasted)
 	{
 		if (Node)
 		{
 			Node->CreateNewGuid();
 			OutImported.Add(Node->GetName());
+			if (UK2Node_FunctionEntry* Entry = Cast<UK2Node_FunctionEntry>(Node))
+			{
+				PastedEntries.Add(Entry);
+			}
+		}
+	}
+
+	// A pasted entry node merges into the kept one: its links, position and local variables move over, then it goes.
+	if (KeptEntry)
+	{
+		for (UK2Node_FunctionEntry* Entry : PastedEntries)
+		{
+			for (UEdGraphPin* Pin : Entry->Pins)
+			{
+				UEdGraphPin* Target = Pin ? KeptEntry->FindPin(Pin->PinName, Pin->Direction) : nullptr;
+				if (!Target)
+				{
+					continue;
+				}
+				TArray<UEdGraphPin*> Links = Pin->LinkedTo;
+				for (UEdGraphPin* Other : Links)
+				{
+					Pin->BreakLinkTo(Other);
+					Target->MakeLinkTo(Other);
+				}
+			}
+			KeptEntry->NodePosX = Entry->NodePosX;
+			KeptEntry->NodePosY = Entry->NodePosY;
+			if (Entry->LocalVariables.Num() > 0)
+			{
+				KeptEntry->LocalVariables = Entry->LocalVariables;
+			}
+			FBlueprintEditorUtils::RemoveNode(Blueprint, Entry, /*bDontRecompile=*/true);
 		}
 	}
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
 	return Pasted.Num();
+}
+
+int32 UKismoLibrary::ExportGraphNodes(UBlueprint* Blueprint, FName GraphName, FString& OutText)
+{
+	OutText.Reset();
+	if (!Blueprint)
+	{
+		return -1;
+	}
+	UEdGraph* Graph = KismoFindGraph(Blueprint, GraphName);
+	if (!Graph)
+	{
+		return -1;
+	}
+	// Ctrl+A, Ctrl+C (like FBlueprintEditor::CopySelectedNodes)
+	TSet<UObject*> Nodes;
+	for (UEdGraphNode* Node : Graph->Nodes)
+	{
+		if (Node && Node->CanDuplicateNode())
+		{
+			Node->PrepareForCopying();
+			Nodes.Add(Node);
+		}
+	}
+	FEdGraphUtilities::ExportNodesToText(Nodes, OutText);
+	return Nodes.Num();
+}
+
+int32 UKismoLibrary::ExportWidgetTree(UWidgetBlueprint* Blueprint, FString& OutText)
+{
+	OutText.Reset();
+	if (!Blueprint || !Blueprint->WidgetTree)
+	{
+		return -1;
+	}
+	UWidget* Root = Blueprint->WidgetTree->RootWidget;
+	if (!Root)
+	{
+		return 0;
+	}
+	// Root selected, Ctrl+C (like FWidgetBlueprintEditorUtils::CopyWidgetsInternal)
+	TArray<UWidget*> Widgets;
+	Widgets.Add(Root);
+	UWidgetTree::GetChildWidgets(Root, Widgets);
+	FWidgetBlueprintEditorUtils::ExportWidgetsToText(Widgets, OutText);
+	return Widgets.Num();
 }
 
 int32 UKismoLibrary::ReplaceWidgetTree(UWidgetBlueprint* Blueprint, const FString& Text)

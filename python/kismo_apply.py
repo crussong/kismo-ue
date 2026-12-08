@@ -9,6 +9,15 @@ For each job it can create the asset, add member variables, replace a graph or a
 text, compile, print every compiler warning and error, and save only when there are 0 errors. Nodes the editor
 refused on import (fewer imported than 'Begin Object' blocks in the text) are reported as errors by name.
 
+Export (the way back: asset -> text, like Ctrl+A, Ctrl+C):
+
+    python kismo_apply.py --config kismo.json --export out/              # every graph/widget job -> out/<job>.txt
+    python kismo_apply.py --config kismo.json --export out/ hello        # only the named jobs
+    python kismo_apply.py --config kismo.json --export out/ --asset /Game/UI/WBP_Menu   # a whole asset:
+        # out/WBP_Menu.<Graph>.txt for every graph with nodes, out/WBP_Menu.widget.txt for a widget tree
+
+Exported text is exactly what the editor puts on the clipboard, so it can be edited and applied again.
+
 The script runs twice: outside the editor it writes the job list and starts UnrealEditor-Cmd with itself;
 inside the editor (where `import unreal` works) it does the work. Exit code 0 = everything compiled and saved.
 
@@ -61,8 +70,12 @@ def run_outside():
     ap.add_argument("--config", required=True, help="kismo.json with engine, project and jobs")
     ap.add_argument("--engine", help="Unreal Engine root folder (overrides config and KISMO_ENGINE)")
     ap.add_argument("--project", help=".uproject (overrides config)")
+    ap.add_argument("--export", metavar="DIR", help="export instead of apply: write the current graphs/widget trees to DIR")
+    ap.add_argument("--asset", action="append", default=[], help="with --export: a whole asset (/Game/...), repeatable")
     ap.add_argument("jobs", nargs="*", help="job names (default: all)")
     args = ap.parse_args()
+    if args.asset and not args.export:
+        sys.exit("--asset only works with --export")
 
     cfg_path = os.path.abspath(args.config)
     base = os.path.dirname(cfg_path)
@@ -81,17 +94,34 @@ def run_outside():
         sys.exit("UnrealEditor-Cmd.exe not found: " + ue_cmd)
 
     all_jobs = cfg.get("jobs", {})
-    names = args.jobs or list(all_jobs)
+    names = args.jobs or ([] if args.asset else list(all_jobs))
     unknown = [n for n in names if n not in all_jobs]
     if unknown:
         sys.exit("Unknown job(s): " + ", ".join(unknown))
     jobs = []
+    out_dir = os.path.abspath(args.export) if args.export else None
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     for n in names:
         j = dict(all_jobs[n])
         j["name"] = n
-        if j.get("kind", "graph") in ("graph", "widget"):
+        kind = j.get("kind", "graph")
+        if out_dir:
+            if kind not in ("graph", "widget"):
+                continue
+            j["mode"] = "export"
+            j["out"] = os.path.join(out_dir, n + ".txt")
+        elif kind in ("graph", "widget"):
             j["text"] = os.path.normpath(os.path.join(base, j["text"]))
+            if not os.path.isfile(j["text"]):
+                sys.exit("Job %s: text file not found: %s" % (n, j["text"]))
         jobs.append(j)
+    for a in args.asset:
+        # Git Bash (MSYS) turns /Game/X into C:/Program Files/Git/Game/X; take the asset path back out.
+        m = re.match(r"^[A-Za-z]:[\\/].*?([\\/](?:Game|Engine)[\\/].*)$", a)
+        if m:
+            a = m.group(1).replace("\\", "/")
+        jobs.append({"name": a.rsplit("/", 1)[1], "mode": "export_asset", "asset": a, "out_dir": out_dir})
 
     fd, job_file = tempfile.mkstemp(prefix="kismo_", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -132,10 +162,21 @@ def log(m):
     ue.log_warning(TAG + " " + m)
 
 
+def find_asset(path):
+    """Load an asset, or None. Headless, the asset registry only knows /Game, so engine and plugin content
+    (/Engine/..., /SomePlugin/...) is loaded directly."""
+    name = path.rsplit("/", 1)[1]
+    if ue.EditorAssetLibrary.does_asset_exist(path):
+        return ue.load_asset(path + "." + name)
+    if not path.startswith("/Game/"):
+        return ue.load_asset(path + "." + name)
+    return None
+
+
 def load_or_create(job):
     path = job["asset"]
     folder, name = path.rsplit("/", 1)
-    bp = ue.load_asset(path + "." + name) if ue.EditorAssetLibrary.does_asset_exist(path) else None
+    bp = find_asset(path)
     if bp or not job.get("create"):
         return bp
     parent = ue.load_class(None, job["create"])
@@ -179,11 +220,57 @@ def compile_and_save(bp, name):
         log("%s saved: %s" % (name, ue.EditorAssetLibrary.save_loaded_asset(bp, only_if_is_dirty=False)))
 
 
+def write_text(path, text):
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def export_job(j):
+    """Asset -> text, like Ctrl+A, Ctrl+C. Mode 'export' (one graph or tree) or 'export_asset' (everything)."""
+    K = ue.KismoLibrary
+    path = j["asset"]
+    name = path.rsplit("/", 1)[1]
+    log("--- export %s" % j["name"])
+    bp = find_asset(path)
+    if not bp:
+        log("ERROR %s not found" % path)
+        return
+    is_widget = isinstance(bp, ue.WidgetBlueprint)
+    if j["mode"] == "export":
+        if j.get("kind", "graph") == "widget":
+            n, text = K.export_widget_tree(bp)
+            what = "widgets"
+        else:
+            n, text = K.export_graph_nodes(bp, j["graph"])
+            what = "nodes"
+        if n < 0:
+            log("ERROR %s: nothing to export (graphs: %s)" % (name, ", ".join(K.list_graphs(bp))))
+            return
+        write_text(j["out"], text)
+        log("%s: %d %s -> %s" % (name, n, what, j["out"]))
+        return
+    for g in K.list_graphs(bp):
+        n, text = K.export_graph_nodes(bp, g)
+        if n > 0:
+            out = os.path.join(j["out_dir"], "%s.%s.txt" % (name, g))
+            write_text(out, text)
+            log("%s/%s: %d nodes -> %s" % (name, g, n, out))
+    if is_widget:
+        n, text = K.export_widget_tree(bp)
+        if n > 0:
+            out = os.path.join(j["out_dir"], "%s.widget.txt" % name)
+            write_text(out, text)
+            log("%s/Designer: %d widgets -> %s" % (name, n, out))
+
+
 def run_inside():
     K = ue.KismoLibrary
     with open(os.environ["KISMO_JOB"], encoding="utf-8") as f:
         jobs = json.load(f)
     for j in jobs:
+        if j.get("mode", "").startswith("export"):
+            export_job(j)
+            continue
         kind = j.get("kind", "graph")
         name = j["asset"].rsplit("/", 1)[1]
         log("--- %s (%s %s)" % (j["name"], name, kind))

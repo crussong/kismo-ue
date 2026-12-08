@@ -25,6 +25,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Kismo")
 	static int32 ReplaceGraphNodes(UBlueprint* Blueprint, FName GraphName, const FString& Text, int32& OutRemoved, TArray<FString>& OutImported);
 
+	/** Like Ctrl+A, Ctrl+C in the graph GraphName: writes every node as copy/paste text (the format ReplaceGraphNodes
+	 *  takes). Returns the number of exported nodes, or -1 if the graph does not exist. */
+	UFUNCTION(BlueprintCallable, Category = "Kismo")
+	static int32 ExportGraphNodes(UBlueprint* Blueprint, FName GraphName, FString& OutText);
+
+	/** Like selecting the root widget and Ctrl+C in the widget designer: writes the whole widget tree as copy/paste
+	 *  text (the format ReplaceWidgetTree takes). Returns the number of exported widgets, 0 for an empty tree. */
+	UFUNCTION(BlueprintCallable, Category = "Kismo")
+	static int32 ExportWidgetTree(UWidgetBlueprint* Blueprint, FString& OutText);
+
 	/** Like Ctrl+A, Del, Ctrl+V in the widget designer: removes the whole widget tree, then imports the copy/paste text as
 	 *  the new tree (one root widget, or a canvas panel around several roots). Returns the number of imported widgets. */
 	UFUNCTION(BlueprintCallable, Category = "Kismo")
