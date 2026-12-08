@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-08)
 
 - Export: `ExportGraphNodes` and `ExportWidgetTree` in the plugin, `--export DIR` in the driver, for job assets or
   whole assets with `--asset` (every graph with nodes plus the widget tree). Tested as a lossless round trip on
