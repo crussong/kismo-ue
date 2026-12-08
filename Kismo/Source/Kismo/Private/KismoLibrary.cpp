@@ -28,10 +28,35 @@
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "Misc/Paths.h"
+#include "Misc/PackageName.h"
 #include "RenderingThread.h"
 #include "Slate/WidgetRenderer.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionComment.h"
+#include "Materials/MaterialExpressionTextureBase.h"
+#include "MaterialGraph/MaterialGraph.h"
+#include "MaterialGraph/MaterialGraphNode.h"
+#include "MaterialGraph/MaterialGraphNode_Comment.h"
+#include "MaterialGraph/MaterialGraphSchema.h"
+#include "MaterialShared.h"
+#include "RHIGlobals.h"
+#include "Engine/SimpleConstructionScript.h"
+#include "Engine/SCS_Node.h"
+#include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/UserDefinedStruct.h"
+#include "Engine/UserDefinedEnum.h"
+#include "Kismet2/StructureEditorUtils.h"
+#include "Kismet2/EnumEditorUtils.h"
+#include "UserDefinedStructure/UserDefinedStructEditorData.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Components/SceneComponent.h"
+#include "GameFramework/Actor.h"
 
+// ---------------------------------------------------------------------------------------------------------------
+// Graphs of any asset: Blueprints (also widget and Animation Blueprints) and materials
+// ---------------------------------------------------------------------------------------------------------------
 static UEdGraph* KismoFindGraph(UBlueprint* Blueprint, FName GraphName)
 {
 	TArray<UEdGraph*> Graphs;
@@ -46,44 +71,434 @@ static UEdGraph* KismoFindGraph(UBlueprint* Blueprint, FName GraphName)
 	return nullptr;
 }
 
-TArray<FString> UKismoLibrary::ListGraphs(UBlueprint* Blueprint)
+/** The material's graph, created and filled from its expressions if needed (normally only the material editor does that). */
+static UMaterialGraph* KismoMaterialGraph(UMaterial* Material)
+{
+	bool bRebuild = false;
+	if (!Material->MaterialGraph)
+	{
+		Material->MaterialGraph = CastChecked<UMaterialGraph>(FBlueprintEditorUtils::CreateNewGraph(Material, NAME_None, UMaterialGraph::StaticClass(), UMaterialGraphSchema::StaticClass()));
+		bRebuild = true;
+	}
+	UMaterialGraph* Graph = Material->MaterialGraph;
+	Graph->Material = Material;
+	Graph->MaterialFunction = nullptr;
+	// Without a material editor nobody answers these; node widgets call them
+	if (!Graph->RealtimeDelegate.IsBound())
+	{
+		Graph->RealtimeDelegate.BindLambda([]() { return false; });
+	}
+	if (!Graph->MaterialDirtyDelegate.IsBound())
+	{
+		Graph->MaterialDirtyDelegate.BindLambda([]() {});
+	}
+	if (!Graph->ToggleCollapsedDelegate.IsBound())
+	{
+		Graph->ToggleCollapsedDelegate.BindLambda([](UMaterialExpression*) {});
+	}
+	if (!bRebuild)
+	{
+		// The graph is only a view of the material's expressions: rebuild it when it no longer shows them
+		int32 Shown = 0;
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (UMaterialGraphNode* MaterialNode = Cast<UMaterialGraphNode>(Node))
+			{
+				if (!MaterialNode->MaterialExpression || MaterialNode->MaterialExpression->Material != Material)
+				{
+					bRebuild = true;
+					break;
+				}
+				++Shown;
+			}
+			else if (UMaterialGraphNode_Comment* Comment = Cast<UMaterialGraphNode_Comment>(Node))
+			{
+				if (!Comment->MaterialExpressionComment)
+				{
+					bRebuild = true;
+					break;
+				}
+				++Shown;
+			}
+		}
+		int32 Expected = 0;
+		for (UMaterialExpression* Expression : Material->GetExpressions())
+		{
+			if (Expression && !Expression->SubgraphExpression)
+			{
+				++Expected;
+			}
+		}
+		for (UMaterialExpressionComment* Comment : Material->GetEditorComments())
+		{
+			if (Comment && !Comment->SubgraphExpression)
+			{
+				++Expected;
+			}
+		}
+		bRebuild = bRebuild || Shown != Expected || !Graph->RootNode;
+	}
+	if (bRebuild)
+	{
+		Graph->RebuildGraph();
+	}
+	return Graph;
+}
+
+static UEdGraph* KismoGraph(UObject* Asset, FName GraphName)
+{
+	if (UBlueprint* Blueprint = Cast<UBlueprint>(Asset))
+	{
+		return KismoFindGraph(Blueprint, GraphName);
+	}
+	if (UMaterial* Material = Cast<UMaterial>(Asset))
+	{
+		// A material has one graph, listed as "Material".
+		return (GraphName.IsNone() || GraphName == FName(TEXT("Material"))) ? KismoMaterialGraph(Material) : nullptr;
+	}
+	return nullptr;
+}
+
+/** After a change: Blueprints get marked for recompiling, materials take the graph's links into their expressions. */
+static void KismoTouched(UObject* Asset, bool bStructural)
+{
+	if (UBlueprint* Blueprint = Cast<UBlueprint>(Asset))
+	{
+		if (bStructural)
+		{
+			FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+		}
+		else
+		{
+			FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+		}
+	}
+	else if (UMaterial* Material = Cast<UMaterial>(Asset))
+	{
+		if (Material->MaterialGraph)
+		{
+			Material->MaterialGraph->LinkMaterialExpressionsFromGraph();
+		}
+		Material->MarkPackageDirty();
+	}
+}
+
+/** Del on one node (like FMaterialEditor::DeleteNodesInternal for materials). */
+static void KismoDeleteNode(UObject* Asset, UEdGraphNode* Node)
+{
+	if (UMaterial* Material = Cast<UMaterial>(Asset))
+	{
+		Material->Modify();
+		Node->Modify();
+		Node->BreakAllNodeLinks();
+		if (UMaterialGraphNode* MaterialNode = Cast<UMaterialGraphNode>(Node))
+		{
+			if (UMaterialExpression* Expression = MaterialNode->MaterialExpression)
+			{
+				Expression->Modify();
+				Material->GetExpressionCollection().RemoveExpression(Expression);
+				Material->RemoveExpressionParameter(Expression);
+				Expression->MarkAsGarbage();
+			}
+		}
+		else if (UMaterialGraphNode_Comment* Comment = Cast<UMaterialGraphNode_Comment>(Node))
+		{
+			if (Comment->MaterialExpressionComment)
+			{
+				Comment->MaterialExpressionComment->Modify();
+				Material->GetExpressionCollection().RemoveComment(Comment->MaterialExpressionComment);
+			}
+		}
+		FBlueprintEditorUtils::RemoveNode(nullptr, Node, /*bDontRecompile=*/true);
+		return;
+	}
+	FBlueprintEditorUtils::RemoveNode(Cast<UBlueprint>(Asset), Node, /*bDontRecompile=*/true);
+}
+
+/** After Ctrl+V: pasted material nodes become expressions of the material (like FMaterialEditor::PasteNodesHere). */
+static void KismoAfterPaste(UObject* Asset, UEdGraph* Graph, const TSet<UEdGraphNode*>& Pasted)
+{
+	UMaterial* Material = Cast<UMaterial>(Asset);
+	UMaterialGraph* MaterialGraph = Cast<UMaterialGraph>(Graph);
+	if (!Material || !MaterialGraph)
+	{
+		return;
+	}
+	TArray<UMaterialExpression*> NewExpressions;
+	for (UEdGraphNode* Node : Pasted)
+	{
+		if (UMaterialGraphNode* MaterialNode = Cast<UMaterialGraphNode>(Node))
+		{
+			MaterialNode->RealtimeDelegate = MaterialGraph->RealtimeDelegate;
+			MaterialNode->MaterialDirtyDelegate = MaterialGraph->MaterialDirtyDelegate;
+			MaterialNode->bPreviewNeedsUpdate = false;
+			UMaterialExpression* Expression = MaterialNode->MaterialExpression;
+			if (!Expression)
+			{
+				continue;
+			}
+			Expression->Material = Material;
+			Expression->Function = nullptr;
+			Expression->SubgraphExpression = MaterialGraph->SubgraphExpression;
+			if (Expression->HasAParameterName())
+			{
+				Expression->ValidateParameterName();
+			}
+			NewExpressions.Add(Expression);
+			Material->GetExpressionCollection().AddExpression(Expression);
+			Expression->UpdateMaterialExpressionGuid(true, true);
+			if (UMaterialExpressionTextureBase* Texture = Cast<UMaterialExpressionTextureBase>(Expression))
+			{
+				Texture->IsDefaultMeshpaintTexture = false;
+			}
+			Expression->UpdateParameterGuid(true, true);
+			Material->AddExpressionParameter(Expression, Material->EditorParameters);
+		}
+		else if (UMaterialGraphNode_Comment* Comment = Cast<UMaterialGraphNode_Comment>(Node))
+		{
+			Comment->MaterialDirtyDelegate = MaterialGraph->MaterialDirtyDelegate;
+			if (Comment->MaterialExpressionComment)
+			{
+				Comment->MaterialExpressionComment->Material = Material;
+				Comment->MaterialExpressionComment->Function = nullptr;
+				Comment->MaterialExpressionComment->SubgraphExpression = MaterialGraph->SubgraphExpression;
+				Material->GetExpressionCollection().AddComment(Comment->MaterialExpressionComment);
+			}
+		}
+	}
+	for (UMaterialExpression* Expression : NewExpressions)
+	{
+		Expression->PostCopyNode(NewExpressions);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Kept nodes: the editor neither deletes nor pastes them (Output Pose, material result, state machine entry, ...).
+// A replace keeps them and gives them the position and links of their block in the text.
+// ---------------------------------------------------------------------------------------------------------------
+struct FKismoTextPin
+{
+	FString Name;
+	FString Id;
+	bool bOutput = false;
+	TArray<TPair<FString, FString>> Links;  // node name, pin id
+};
+
+struct FKismoTextBlock
+{
+	FString Class;
+	FString Name;
+	bool bHasX = false;
+	bool bHasY = false;
+	int32 X = 0;
+	int32 Y = 0;
+	TArray<FKismoTextPin> Pins;
+};
+
+static TArray<FKismoTextBlock> KismoParseBlocks(const FString& Text)
+{
+	TArray<FKismoTextBlock> Blocks;
+	TArray<FString> Lines;
+	Text.ParseIntoArrayLines(Lines, false);
+	int32 Depth = 0;
+	for (const FString& Raw : Lines)
+	{
+		const FString Line = Raw.TrimStartAndEnd();
+		if (Line.StartsWith(TEXT("Begin Object")))
+		{
+			if (Depth == 0)
+			{
+				FKismoTextBlock& Block = Blocks.AddDefaulted_GetRef();
+				FParse::Value(*Line, TEXT("Class="), Block.Class);
+				FParse::Value(*Line, TEXT("Name="), Block.Name);
+			}
+			++Depth;
+			continue;
+		}
+		if (Line.StartsWith(TEXT("End Object")))
+		{
+			Depth = FMath::Max(0, Depth - 1);
+			continue;
+		}
+		if (Depth != 1 || Blocks.Num() == 0)
+		{
+			continue;
+		}
+		FKismoTextBlock& Block = Blocks.Last();
+		if (Line.StartsWith(TEXT("NodePosX=")))
+		{
+			Block.X = FCString::Atoi(*Line.Mid(9));
+			Block.bHasX = true;
+		}
+		else if (Line.StartsWith(TEXT("NodePosY=")))
+		{
+			Block.Y = FCString::Atoi(*Line.Mid(9));
+			Block.bHasY = true;
+		}
+		else if (Line.StartsWith(TEXT("CustomProperties Pin (")))
+		{
+			FKismoTextPin& Pin = Block.Pins.AddDefaulted_GetRef();
+			FParse::Value(*Line, TEXT("PinId="), Pin.Id);
+			FParse::Value(*Line, TEXT("PinName="), Pin.Name);
+			Pin.bOutput = Line.Contains(TEXT("Direction=\"EGPD_Output\""));
+			const int32 Start = Line.Find(TEXT("LinkedTo=("));
+			if (Start != INDEX_NONE)
+			{
+				const int32 Open = Start + 10;
+				const int32 Close = Line.Find(TEXT(")"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Open);
+				TArray<FString> Items;
+				Line.Mid(Open, Close - Open).ParseIntoArray(Items, TEXT(","));
+				for (const FString& Item : Items)
+				{
+					FString NodeName, PinId;
+					if (Item.TrimStartAndEnd().Split(TEXT(" "), &NodeName, &PinId))
+					{
+						Pin.Links.Emplace(NodeName, PinId);
+					}
+				}
+			}
+		}
+	}
+	return Blocks;
+}
+
+static UEdGraphNode* KismoFindNode(UEdGraph* Graph, FName Name)
+{
+	for (UEdGraphNode* Node : Graph->Nodes)
+	{
+		if (Node && Node->GetFName() == Name)
+		{
+			return Node;
+		}
+	}
+	return nullptr;
+}
+
+/** Gives each kept node that the import refused the position and links of the text block of its class. */
+static int32 KismoMergeRefused(UEdGraph* Graph, const TArray<UEdGraphNode*>& Kept, const FString& Text, TArray<FString>& OutImported)
+{
+	const TArray<FKismoTextBlock> Blocks = KismoParseBlocks(Text);
+	TMap<FString, const FKismoTextPin*> PinsById;
+	for (const FKismoTextBlock& Block : Blocks)
+	{
+		for (const FKismoTextPin& Pin : Block.Pins)
+		{
+			PinsById.Add(Pin.Id, &Pin);
+		}
+	}
+	TSet<UEdGraphNode*> Used;
+	int32 Merged = 0;
+	for (const FKismoTextBlock& Block : Blocks)
+	{
+		UClass* Class = FindObject<UClass>(nullptr, *Block.Class);
+		const UEdGraphNode* Default = Class ? Cast<UEdGraphNode>(Class->GetDefaultObject()) : nullptr;
+		if (!Default || Default->CanDuplicateNode())
+		{
+			continue;  // imported normally (or not a node)
+		}
+		UEdGraphNode* Target = nullptr;
+		for (UEdGraphNode* Node : Kept)
+		{
+			if (Node && Node->GetClass() == Class && !Used.Contains(Node))
+			{
+				Target = Node;
+				break;
+			}
+		}
+		if (!Target)
+		{
+			continue;
+		}
+		Used.Add(Target);
+		Target->Modify();
+		if (Block.bHasX || Block.bHasY)
+		{
+			Target->NodePosX = Block.X;
+			Target->NodePosY = Block.Y;
+		}
+		for (const FKismoTextPin& TextPin : Block.Pins)
+		{
+			UEdGraphPin* Mine = Target->FindPin(FName(*TextPin.Name), TextPin.bOutput ? EGPD_Output : EGPD_Input);
+			if (!Mine)
+			{
+				continue;
+			}
+			for (const TPair<FString, FString>& Link : TextPin.Links)
+			{
+				UEdGraphNode* Other = KismoFindNode(Graph, FName(*Link.Key));
+				if (!Other)
+				{
+					continue;
+				}
+				UEdGraphPin* OtherPin = nullptr;
+				FGuid Id;
+				if (FGuid::Parse(Link.Value, Id))
+				{
+					for (UEdGraphPin* Pin : Other->Pins)
+					{
+						if (Pin && Pin->PinId == Id)
+						{
+							OtherPin = Pin;
+							break;
+						}
+					}
+				}
+				if (!OtherPin)
+				{
+					if (const FKismoTextPin* const* Described = PinsById.Find(Link.Value))
+					{
+						OtherPin = Other->FindPin(FName(*(*Described)->Name), (*Described)->bOutput ? EGPD_Output : EGPD_Input);
+					}
+				}
+				if (OtherPin && !Mine->LinkedTo.Contains(OtherPin))
+				{
+					Mine->MakeLinkTo(OtherPin);
+				}
+			}
+		}
+		OutImported.Add(Target->GetName());
+		++Merged;
+	}
+	return Merged;
+}
+
+TArray<FString> UKismoLibrary::ListGraphs(UObject* Asset)
 {
 	TArray<FString> Names;
-	if (!Blueprint)
+	if (UBlueprint* Blueprint = Cast<UBlueprint>(Asset))
 	{
-		return Names;
-	}
-	TArray<UEdGraph*> Graphs;
-	Blueprint->GetAllGraphs(Graphs);
-	for (UEdGraph* Graph : Graphs)
-	{
-		if (Graph)
+		TArray<UEdGraph*> Graphs;
+		Blueprint->GetAllGraphs(Graphs);
+		for (UEdGraph* Graph : Graphs)
 		{
-			Names.Add(Graph->GetName());
+			if (Graph)
+			{
+				Names.Add(Graph->GetName());
+			}
 		}
+	}
+	else if (Cast<UMaterial>(Asset))
+	{
+		Names.Add(TEXT("Material"));
 	}
 	return Names;
 }
 
-int32 UKismoLibrary::ReplaceGraphNodes(UBlueprint* Blueprint, FName GraphName, const FString& Text, int32& OutRemoved, TArray<FString>& OutImported)
+int32 UKismoLibrary::ReplaceGraphNodes(UObject* Asset, FName GraphName, const FString& Text, int32& OutRemoved, TArray<FString>& OutImported)
 {
 	OutRemoved = 0;
 	OutImported.Reset();
-	if (!Blueprint)
-	{
-		return -1;
-	}
-	UEdGraph* Graph = KismoFindGraph(Blueprint, GraphName);
+	UEdGraph* Graph = KismoGraph(Asset, GraphName);
 	if (!Graph)
 	{
 		return -1;
 	}
-	Blueprint->Modify();
+	Asset->Modify();
 	Graph->Modify();
 
-	// Ctrl+A, Del. A function graph (also the construction script) keeps its entry node: the function is defined by it,
-	// and the editor never deletes it either.
-	UK2Node_FunctionEntry* KeptEntry = nullptr;
+	// Ctrl+A, Del. Nodes the editor never deletes stay (function entry, Output Pose, material result, ...): the graph is
+	// defined by them.
+	TArray<UEdGraphNode*> Kept;
 	TArray<UEdGraphNode*> Old = Graph->Nodes;
 	for (UEdGraphNode* Node : Old)
 	{
@@ -91,102 +506,115 @@ int32 UKismoLibrary::ReplaceGraphNodes(UBlueprint* Blueprint, FName GraphName, c
 		{
 			continue;
 		}
-		if (UK2Node_FunctionEntry* Entry = Cast<UK2Node_FunctionEntry>(Node))
+		if (!Node->CanUserDeleteNode())
 		{
-			if (!KeptEntry)
-			{
-				KeptEntry = Entry;
-				KeptEntry->Modify();
-				KeptEntry->BreakAllNodeLinks();
-				continue;
-			}
+			Node->Modify();
+			Node->BreakAllNodeLinks();
+			Kept.Add(Node);
+			continue;
 		}
-		FBlueprintEditorUtils::RemoveNode(Blueprint, Node, /*bDontRecompile=*/true);
+		KismoDeleteNode(Asset, Node);
 		++OutRemoved;
 	}
 
-	// Ctrl+V (like FBlueprintEditor::PasteNodesHere: import, then fresh GUIDs). The editor refuses a pasted entry node
-	// while the graph has one (UK2Node_FunctionEntry::IsCompatibleWithGraph), and every link to it would be dropped.
-	// So the kept entry leaves the node list during the import and the pasted one is merged into it below.
-	if (KeptEntry)
+	// Ctrl+V (like the editors' PasteNodesHere: import, then fresh GUIDs). The editor refuses a pasted function entry while
+	// the graph has one (UK2Node_FunctionEntry::IsCompatibleWithGraph), so kept nodes leave the node list during the import.
+	for (UEdGraphNode* Node : Kept)
 	{
-		Graph->Nodes.Remove(KeptEntry);
+		Graph->Nodes.Remove(Node);
 	}
 	TSet<UEdGraphNode*> Pasted;
 	FEdGraphUtilities::ImportNodesFromText(Graph, Text, Pasted);
-	if (KeptEntry)
+	for (UEdGraphNode* Node : Kept)
 	{
-		Graph->Nodes.Add(KeptEntry);
+		Graph->Nodes.Add(Node);
 	}
-	TArray<UK2Node_FunctionEntry*> PastedEntries;
+	KismoAfterPaste(Asset, Graph, Pasted);
+	TArray<UEdGraphNode*> Duplicates;
+	TSet<UEdGraphNode*> MergedInto;
 	for (UEdGraphNode* Node : Pasted)
 	{
-		if (Node)
+		if (!Node)
 		{
-			Node->CreateNewGuid();
-			OutImported.Add(Node->GetName());
-			if (UK2Node_FunctionEntry* Entry = Cast<UK2Node_FunctionEntry>(Node))
+			continue;
+		}
+		Node->CreateNewGuid();
+		OutImported.Add(Node->GetName());
+		for (UEdGraphNode* Keep : Kept)
+		{
+			if (Keep->GetClass() == Node->GetClass() && !MergedInto.Contains(Keep))
 			{
-				PastedEntries.Add(Entry);
+				MergedInto.Add(Keep);
+				Duplicates.Add(Node);
+				// A pasted copy of a kept node (e.g. the function entry) merges into it: links, position, local variables
+				for (UEdGraphPin* Pin : Node->Pins)
+				{
+					UEdGraphPin* Target = Pin ? Keep->FindPin(Pin->PinName, Pin->Direction) : nullptr;
+					if (!Target)
+					{
+						continue;
+					}
+					TArray<UEdGraphPin*> Links = Pin->LinkedTo;
+					for (UEdGraphPin* Other : Links)
+					{
+						Pin->BreakLinkTo(Other);
+						Target->MakeLinkTo(Other);
+					}
+				}
+				Keep->NodePosX = Node->NodePosX;
+				Keep->NodePosY = Node->NodePosY;
+				UK2Node_FunctionEntry* KeptEntry = Cast<UK2Node_FunctionEntry>(Keep);
+				UK2Node_FunctionEntry* PastedEntry = Cast<UK2Node_FunctionEntry>(Node);
+				if (KeptEntry && PastedEntry && PastedEntry->LocalVariables.Num() > 0)
+				{
+					KeptEntry->LocalVariables = PastedEntry->LocalVariables;
+				}
+				break;
 			}
 		}
 	}
-
-	// A pasted entry node merges into the kept one: its links, position and local variables move over, then it goes.
-	if (KeptEntry)
+	for (UEdGraphNode* Node : Duplicates)
 	{
-		for (UK2Node_FunctionEntry* Entry : PastedEntries)
-		{
-			for (UEdGraphPin* Pin : Entry->Pins)
-			{
-				UEdGraphPin* Target = Pin ? KeptEntry->FindPin(Pin->PinName, Pin->Direction) : nullptr;
-				if (!Target)
-				{
-					continue;
-				}
-				TArray<UEdGraphPin*> Links = Pin->LinkedTo;
-				for (UEdGraphPin* Other : Links)
-				{
-					Pin->BreakLinkTo(Other);
-					Target->MakeLinkTo(Other);
-				}
-			}
-			KeptEntry->NodePosX = Entry->NodePosX;
-			KeptEntry->NodePosY = Entry->NodePosY;
-			if (Entry->LocalVariables.Num() > 0)
-			{
-				KeptEntry->LocalVariables = Entry->LocalVariables;
-			}
-			FBlueprintEditorUtils::RemoveNode(Blueprint, Entry, /*bDontRecompile=*/true);
-		}
+		KismoDeleteNode(Asset, Node);
 	}
-	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
-	return Pasted.Num();
+	// Kept nodes the import refused take the links of their block in the text
+	const int32 Merged = KismoMergeRefused(Graph, Kept, Text, OutImported);
+	KismoTouched(Asset, true);
+	return Pasted.Num() + Merged;
 }
 
-int32 UKismoLibrary::ExportGraphNodes(UBlueprint* Blueprint, FName GraphName, FString& OutText)
+int32 UKismoLibrary::ExportGraphNodes(UObject* Asset, FName GraphName, FString& OutText)
 {
 	OutText.Reset();
-	if (!Blueprint)
-	{
-		return -1;
-	}
-	UEdGraph* Graph = KismoFindGraph(Blueprint, GraphName);
+	UEdGraph* Graph = KismoGraph(Asset, GraphName);
 	if (!Graph)
 	{
 		return -1;
 	}
-	// Ctrl+A, Ctrl+C (like FBlueprintEditor::CopySelectedNodes)
+	// Ctrl+A, Ctrl+C (like the editors' CopySelectedNodes), the nodes the editor can't copy included: their links and
+	// positions are part of the graph, and ReplaceGraphNodes puts them back
 	TSet<UObject*> Nodes;
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
-		if (Node && Node->CanDuplicateNode())
+		if (Node)
 		{
 			Node->PrepareForCopying();
 			Nodes.Add(Node);
 		}
 	}
 	FEdGraphUtilities::ExportNodesToText(Nodes, OutText);
+	for (UEdGraphNode* Node : Graph->Nodes)
+	{
+		// Material expressions go back to the material after copying
+		if (UMaterialGraphNode* MaterialNode = Cast<UMaterialGraphNode>(Node))
+		{
+			MaterialNode->PostCopyNode();
+		}
+		else if (UMaterialGraphNode_Comment* Comment = Cast<UMaterialGraphNode_Comment>(Node))
+		{
+			Comment->PostCopyNode();
+		}
+	}
 	return Nodes.Num();
 }
 
@@ -265,12 +693,45 @@ int32 UKismoLibrary::ReplaceWidgetTree(UWidgetBlueprint* Blueprint, const FStrin
 	return Pasted.Num();
 }
 
-TArray<FString> UKismoLibrary::CompileWithLog(UBlueprint* Blueprint)
+TArray<FString> UKismoLibrary::CompileWithLog(UObject* Asset)
 {
 	TArray<FString> Lines;
+	if (UMaterial* Material = Cast<UMaterial>(Asset))
+	{
+		// Like Apply in the material editor, then wait for the shaders and collect the compiler's errors
+		if (Material->MaterialGraph)
+		{
+			Material->MaterialGraph->LinkMaterialExpressionsFromGraph();
+		}
+		Material->PreEditChange(nullptr);
+		Material->PostEditChange();
+		int32 Errors = 0;
+		FMaterialResource* Resource = IsRunningCommandlet() ? nullptr : Material->GetMaterialResource(GMaxRHIFeatureLevel);
+		if (!Resource)
+		{
+			// Without a renderer (commandlet) the material keeps no shaders: compile one resource ourselves. It stays
+			// alive: deleting it right after the compile crashes the shader compiler.
+			static TArray<FMaterialResource*> Kept;
+			FMaterialResource* Own = Material->AllocateResource();
+			Own->SetMaterial(Material, nullptr, GMaxRHIFeatureLevel, EMaterialQualityLevel::High);
+			Own->CacheShaders(GMaxRHIShaderPlatform, EMaterialShaderPrecompileMode::Synchronous);
+			Kept.Add(Own);
+			Resource = Own;
+		}
+		Resource->FinishCompilation();
+		FlushRenderingCommands();
+		for (const FString& Error : Resource->GetCompileErrors())
+		{
+			Lines.Add(FString::Printf(TEXT("Error: %s"), *Error));
+			++Errors;
+		}
+		Lines.Add(FString::Printf(TEXT("Status: %d errors, 0 warnings"), Errors));
+		return Lines;
+	}
+	UBlueprint* Blueprint = Cast<UBlueprint>(Asset);
 	if (!Blueprint)
 	{
-		Lines.Add(TEXT("Error: no Blueprint"));
+		Lines.Add(TEXT("Error: not a Blueprint or material"));
 		return Lines;
 	}
 	FCompilerResultsLog Results;
@@ -468,22 +929,836 @@ bool UKismoLibrary::AddStructMemberVariable(UBlueprint* Blueprint, FName Name, c
 	return bOk;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Building a Blueprint from nothing: types as text, functions, dispatchers, components, defaults, structs, enums
+// ---------------------------------------------------------------------------------------------------------------
+/** Loads /Path/Asset or /Path/Asset.Asset or /Script/Module.Name quietly. */
+static UObject* KismoLoadPath(const FString& In)
+{
+	FString Path = In.TrimStartAndEnd();
+	if (!Path.StartsWith(TEXT("/")))
+	{
+		return nullptr;
+	}
+	if (!Path.Contains(TEXT(".")))
+	{
+		Path += TEXT(".") + FPackageName::GetShortName(Path);
+	}
+	if (UObject* Found = StaticFindObject(UObject::StaticClass(), nullptr, *Path))
+	{
+		return Found;
+	}
+	FString Package = Path;
+	int32 Dot = INDEX_NONE;
+	if (Package.FindChar(TEXT('.'), Dot))
+	{
+		Package.LeftInline(Dot);
+	}
+	if (!Package.StartsWith(TEXT("/Script/")) && !FPackageName::DoesPackageExist(Package))
+	{
+		return nullptr;
+	}
+	return LoadObject<UObject>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+}
 
-// ---------------------------------------------------------------------------------------------------------------
-// Patching a graph: add nodes, wire and unwire pins, delete nodes, type values into pins
-// ---------------------------------------------------------------------------------------------------------------
-static UEdGraphNode* KismoFindNode(UEdGraph* Graph, FName Name)
+/** A class from a path, a Blueprint path or a short native name (Actor, StaticMeshComponent). */
+static UClass* KismoClass(const FString& Spec)
+{
+	const FString Name = Spec.TrimStartAndEnd();
+	if (Name.StartsWith(TEXT("/")))
+	{
+		UObject* Object = KismoLoadPath(Name);
+		if (UBlueprint* Blueprint = Cast<UBlueprint>(Object))
+		{
+			return Blueprint->GeneratedClass;
+		}
+		if (UClass* Class = Cast<UClass>(Object))
+		{
+			return Class;
+		}
+		return Cast<UClass>(KismoLoadPath(Name + TEXT("_C")));
+	}
+	return FindFirstObject<UClass>(*Name, EFindFirstObjectOptions::NativeFirst);
+}
+
+template <typename T>
+static T* KismoTypeObject(const FString& Spec)
+{
+	const FString Name = Spec.TrimStartAndEnd();
+	if (Name.StartsWith(TEXT("/")))
+	{
+		return Cast<T>(KismoLoadPath(Name));
+	}
+	return FindFirstObject<T>(*Name, EFindFirstObjectOptions::NativeFirst);
+}
+
+/** "int", "string[]", "object:/Script/Engine.Actor", "struct:/Game/S_Item", "enum:ECollisionChannel", ... */
+static bool KismoParseType(const FString& InSpec, FEdGraphPinType& Out, FString& OutError)
+{
+	Out = FEdGraphPinType();
+	FString Spec = InSpec.TrimStartAndEnd();
+	if (Spec.EndsWith(TEXT("[]")))
+	{
+		Out.ContainerType = EPinContainerType::Array;
+		Spec.LeftChopInline(2);
+		Spec.TrimEndInline();
+	}
+	FString Kind = Spec.ToLower();
+	FString Path;
+	int32 Colon = INDEX_NONE;
+	if (Spec.FindChar(TEXT(':'), Colon))
+	{
+		Kind = Spec.Left(Colon).TrimStartAndEnd().ToLower();
+		Path = Spec.Mid(Colon + 1).TrimStartAndEnd();
+	}
+	if (Path.IsEmpty())
+	{
+		static const TMap<FString, TPair<FName, FName>> Basic = {
+			{ TEXT("bool"), { UEdGraphSchema_K2::PC_Boolean, NAME_None } },
+			{ TEXT("boolean"), { UEdGraphSchema_K2::PC_Boolean, NAME_None } },
+			{ TEXT("int"), { UEdGraphSchema_K2::PC_Int, NAME_None } },
+			{ TEXT("integer"), { UEdGraphSchema_K2::PC_Int, NAME_None } },
+			{ TEXT("int64"), { UEdGraphSchema_K2::PC_Int64, NAME_None } },
+			{ TEXT("byte"), { UEdGraphSchema_K2::PC_Byte, NAME_None } },
+			{ TEXT("float"), { UEdGraphSchema_K2::PC_Real, UEdGraphSchema_K2::PC_Float } },
+			{ TEXT("double"), { UEdGraphSchema_K2::PC_Real, UEdGraphSchema_K2::PC_Double } },
+			{ TEXT("real"), { UEdGraphSchema_K2::PC_Real, UEdGraphSchema_K2::PC_Double } },
+			{ TEXT("string"), { UEdGraphSchema_K2::PC_String, NAME_None } },
+			{ TEXT("name"), { UEdGraphSchema_K2::PC_Name, NAME_None } },
+			{ TEXT("text"), { UEdGraphSchema_K2::PC_Text, NAME_None } },
+		};
+		if (const TPair<FName, FName>* Found = Basic.Find(Kind))
+		{
+			Out.PinCategory = Found->Key;
+			Out.PinSubCategory = Found->Value;
+			return true;
+		}
+		UScriptStruct* Struct = nullptr;
+		if (Kind == TEXT("vector")) { Struct = TBaseStructure<FVector>::Get(); }
+		else if (Kind == TEXT("vector2d")) { Struct = TBaseStructure<FVector2D>::Get(); }
+		else if (Kind == TEXT("rotator")) { Struct = TBaseStructure<FRotator>::Get(); }
+		else if (Kind == TEXT("transform")) { Struct = TBaseStructure<FTransform>::Get(); }
+		else if (Kind == TEXT("color")) { Struct = TBaseStructure<FColor>::Get(); }
+		else if (Kind == TEXT("linearcolor")) { Struct = TBaseStructure<FLinearColor>::Get(); }
+		if (Struct)
+		{
+			Out.PinCategory = UEdGraphSchema_K2::PC_Struct;
+			Out.PinSubCategoryObject = Struct;
+			return true;
+		}
+		OutError = FString::Printf(TEXT("unknown type %s (bool, int, int64, byte, float, double, string, name, text, vector, vector2d, rotator, transform, color, linearcolor, or object:/class:/softobject:/softclass:/interface:/struct:/enum: with a path)"), *InSpec);
+		return false;
+	}
+	if (Kind == TEXT("struct"))
+	{
+		UScriptStruct* Struct = KismoTypeObject<UScriptStruct>(Path);
+		if (!Struct)
+		{
+			OutError = FString::Printf(TEXT("struct %s not found"), *Path);
+			return false;
+		}
+		Out.PinCategory = UEdGraphSchema_K2::PC_Struct;
+		Out.PinSubCategoryObject = Struct;
+		return true;
+	}
+	if (Kind == TEXT("enum"))
+	{
+		UEnum* Enum = KismoTypeObject<UEnum>(Path);
+		if (!Enum)
+		{
+			OutError = FString::Printf(TEXT("enum %s not found"), *Path);
+			return false;
+		}
+		Out.PinCategory = UEdGraphSchema_K2::PC_Byte;
+		Out.PinSubCategoryObject = Enum;
+		return true;
+	}
+	static const TMap<FString, FName> Refs = {
+		{ TEXT("object"), UEdGraphSchema_K2::PC_Object },
+		{ TEXT("class"), UEdGraphSchema_K2::PC_Class },
+		{ TEXT("softobject"), UEdGraphSchema_K2::PC_SoftObject },
+		{ TEXT("softclass"), UEdGraphSchema_K2::PC_SoftClass },
+		{ TEXT("interface"), UEdGraphSchema_K2::PC_Interface },
+	};
+	const FName* Category = Refs.Find(Kind);
+	if (!Category)
+	{
+		OutError = FString::Printf(TEXT("unknown type kind %s (object, class, softobject, softclass, interface, struct, enum)"), *Kind);
+		return false;
+	}
+	UClass* Class = KismoClass(Path);
+	if (!Class)
+	{
+		OutError = FString::Printf(TEXT("class %s not found"), *Path);
+		return false;
+	}
+	Out.PinCategory = *Category;
+	Out.PinSubCategoryObject = Class;
+	return true;
+}
+
+static FString KismoTypeText(const FEdGraphPinType& Type)
+{
+	return UEdGraphSchema_K2::TypeToText(Type).ToString();
+}
+
+/** "Name:type" -> name and type. */
+static bool KismoParseParam(const FString& Param, FName& OutName, FEdGraphPinType& OutType, FString& OutError)
+{
+	FString Name, Type;
+	if (!Param.Split(TEXT(":"), &Name, &Type) || Name.TrimStartAndEnd().IsEmpty())
+	{
+		OutError = FString::Printf(TEXT("parameter %s is not Name:type"), *Param);
+		return false;
+	}
+	OutName = FName(*Name.TrimStartAndEnd());
+	if (!KismoParseType(Type, OutType, OutError))
+	{
+		OutError = FString::Printf(TEXT("%s: %s"), *OutName.ToString(), *OutError);
+		return false;
+	}
+	return true;
+}
+
+FString UKismoLibrary::AddVariable(UBlueprint* Blueprint, FName Name, const FString& Type, const FString& DefaultValue)
+{
+	if (!Blueprint || Name.IsNone())
+	{
+		return TEXT("Error: no Blueprint or name");
+	}
+	FEdGraphPinType PinType;
+	FString Error;
+	if (!KismoParseType(Type, PinType, Error))
+	{
+		return TEXT("Error: ") + Error;
+	}
+	const int32 Index = FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, Name);
+	if (Index != INDEX_NONE)
+	{
+		const FEdGraphPinType& Have = Blueprint->NewVariables[Index].VarType;
+		if (Have == PinType)
+		{
+			return FString::Printf(TEXT("ok: %s exists"), *Name.ToString());
+		}
+		return FString::Printf(TEXT("Error: %s exists as %s, not %s"), *Name.ToString(), *KismoTypeText(Have), *KismoTypeText(PinType));
+	}
+	if (Blueprint->ParentClass && FindFProperty<FProperty>(Blueprint->ParentClass, Name))
+	{
+		return FString::Printf(TEXT("Error: the parent class %s already has a property %s; pick another name"), *Blueprint->ParentClass->GetName(), *Name.ToString());
+	}
+	if (!FBlueprintEditorUtils::AddMemberVariable(Blueprint, Name, PinType, DefaultValue))
+	{
+		return FString::Printf(TEXT("Error: %s could not be added (name taken by a function, dispatcher or component?)"), *Name.ToString());
+	}
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+	return FString::Printf(TEXT("ok: variable %s (%s)"), *Name.ToString(), *KismoTypeText(PinType));
+}
+
+/** Adds the missing user pins ("Name:type") to an entry or result node. */
+static bool KismoAddUserPins(UK2Node_EditablePinBase* Node, const TArray<FString>& Params, EEdGraphPinDirection Direction, TArray<FString>& OutAdded, FString& OutError)
+{
+	for (const FString& Param : Params)
+	{
+		FName Name;
+		FEdGraphPinType Type;
+		if (!KismoParseParam(Param, Name, Type, OutError))
+		{
+			return false;
+		}
+		if (Node->FindPin(Name, Direction))
+		{
+			continue;
+		}
+		Node->Modify();
+		if (!Node->CreateUserDefinedPin(Name, Type, Direction, /*bUseUniqueName=*/false))
+		{
+			OutError = FString::Printf(TEXT("parameter %s could not be added"), *Name.ToString());
+			return false;
+		}
+		OutAdded.Add(FString::Printf(TEXT("%s (%s)"), *Name.ToString(), *KismoTypeText(Type)));
+	}
+	return true;
+}
+
+template <typename T>
+static T* KismoFirstNode(UEdGraph* Graph)
 {
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
-		if (Node && Node->GetFName() == Name)
+		if (T* Found = Cast<T>(Node))
 		{
-			return Node;
+			return Found;
 		}
 	}
 	return nullptr;
 }
 
+FString UKismoLibrary::AddFunction(UBlueprint* Blueprint, FName Name, const TArray<FString>& Inputs, const TArray<FString>& Outputs, bool bPure)
+{
+	if (!Blueprint || Name.IsNone())
+	{
+		return TEXT("Error: no Blueprint or name");
+	}
+	const UEdGraphSchema_K2* K2 = GetDefault<UEdGraphSchema_K2>();
+	UEdGraph* Graph = KismoFindGraph(Blueprint, Name);
+	const bool bNew = Graph == nullptr;
+	if (Graph && !Blueprint->FunctionGraphs.Contains(Graph))
+	{
+		return FString::Printf(TEXT("Error: %s is a graph but not a function"), *Name.ToString());
+	}
+	if (bNew)
+	{
+		if (FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, Name) != INDEX_NONE)
+		{
+			return FString::Printf(TEXT("Error: %s is a variable"), *Name.ToString());
+		}
+		Blueprint->Modify();
+		Graph = FBlueprintEditorUtils::CreateNewGraph(Blueprint, Name, UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
+		FBlueprintEditorUtils::AddFunctionGraph<UClass>(Blueprint, Graph, /*bIsUserCreated=*/true, nullptr);
+	}
+	UK2Node_FunctionEntry* Entry = KismoFirstNode<UK2Node_FunctionEntry>(Graph);
+	if (!Entry)
+	{
+		return TEXT("Error: the function has no entry node");
+	}
+	if (bPure && !(Entry->GetFunctionFlags() & FUNC_BlueprintPure))
+	{
+		K2->AddExtraFunctionFlags(Graph, FUNC_BlueprintPure);
+	}
+	TArray<FString> Added;
+	FString Error;
+	if (!KismoAddUserPins(Entry, Inputs, EGPD_Output, Added, Error))
+	{
+		return TEXT("Error: ") + Error;
+	}
+	if (Outputs.Num() > 0)
+	{
+		UK2Node_FunctionResult* Result = KismoFirstNode<UK2Node_FunctionResult>(Graph);
+		if (!Result)
+		{
+			FGraphNodeCreator<UK2Node_FunctionResult> Creator(*Graph);
+			Result = Creator.CreateNode();
+			Result->FunctionReference = Entry->FunctionReference;
+			Result->NodePosX = Entry->NodePosX + 400;
+			Result->NodePosY = Entry->NodePosY;
+			Creator.Finalize();
+			UEdGraphPin* Then = K2->FindExecutionPin(*Entry, EGPD_Output);
+			UEdGraphPin* Exec = K2->FindExecutionPin(*Result, EGPD_Input);
+			if (Then && Exec && Then->LinkedTo.Num() == 0)
+			{
+				K2->TryCreateConnection(Then, Exec);
+			}
+		}
+		if (!KismoAddUserPins(Result, Outputs, EGPD_Input, Added, Error))
+		{
+			return TEXT("Error: ") + Error;
+		}
+	}
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+	return FString::Printf(TEXT("ok: function %s%s%s%s"), *Name.ToString(), bNew ? TEXT(" added") : TEXT(" exists"), bPure ? TEXT(", pure") : TEXT(""),
+		Added.Num() ? *(TEXT(", new parameters: ") + FString::Join(Added, TEXT(", "))) : TEXT(""));
+}
+
+FString UKismoLibrary::AddEventDispatcher(UBlueprint* Blueprint, FName Name, const TArray<FString>& Params)
+{
+	if (!Blueprint || Name.IsNone())
+	{
+		return TEXT("Error: no Blueprint or name");
+	}
+	const UEdGraphSchema_K2* K2 = GetDefault<UEdGraphSchema_K2>();
+	UEdGraph* Graph = nullptr;
+	for (UEdGraph* Signature : Blueprint->DelegateSignatureGraphs)
+	{
+		if (Signature && Signature->GetFName() == Name)
+		{
+			Graph = Signature;
+		}
+	}
+	const bool bNew = Graph == nullptr;
+	if (bNew)
+	{
+		// Like + Event Dispatcher (FBlueprintEditor::OnAddNewDelegate)
+		Blueprint->Modify();
+		FEdGraphPinType DelegateType;
+		DelegateType.PinCategory = UEdGraphSchema_K2::PC_MCDelegate;
+		if (!FBlueprintEditorUtils::AddMemberVariable(Blueprint, Name, DelegateType))
+		{
+			return FString::Printf(TEXT("Error: %s could not be added (name taken?)"), *Name.ToString());
+		}
+		Graph = FBlueprintEditorUtils::CreateNewGraph(Blueprint, Name, UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
+		if (!Graph)
+		{
+			FBlueprintEditorUtils::RemoveMemberVariable(Blueprint, Name);
+			return FString::Printf(TEXT("Error: %s could not be added"), *Name.ToString());
+		}
+		Graph->bEditable = false;
+		K2->CreateDefaultNodesForGraph(*Graph);
+		K2->CreateFunctionGraphTerminators(*Graph, (UClass*)nullptr);
+		K2->AddExtraFunctionFlags(Graph, (FUNC_BlueprintCallable | FUNC_BlueprintEvent | FUNC_Public));
+		K2->MarkFunctionEntryAsEditable(Graph, true);
+		Blueprint->DelegateSignatureGraphs.Add(Graph);
+	}
+	UK2Node_FunctionEntry* Entry = KismoFirstNode<UK2Node_FunctionEntry>(Graph);
+	if (!Entry)
+	{
+		return TEXT("Error: the dispatcher has no signature node");
+	}
+	TArray<FString> Added;
+	FString Error;
+	if (!KismoAddUserPins(Entry, Params, EGPD_Output, Added, Error))
+	{
+		return TEXT("Error: ") + Error;
+	}
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+	return FString::Printf(TEXT("ok: event dispatcher %s%s%s"), *Name.ToString(), bNew ? TEXT(" added") : TEXT(" exists"),
+		Added.Num() ? *(TEXT(", new parameters: ") + FString::Join(Added, TEXT(", "))) : TEXT(""));
+}
+
+FString UKismoLibrary::AddComponent(UBlueprint* Blueprint, FName Name, const FString& ComponentClass, FName Parent)
+{
+	if (!Blueprint || Name.IsNone())
+	{
+		return TEXT("Error: no Blueprint or name");
+	}
+	USimpleConstructionScript* SCS = Blueprint->SimpleConstructionScript;
+	if (!SCS)
+	{
+		return TEXT("Error: only actor Blueprints have components");
+	}
+	UClass* Class = KismoClass(ComponentClass);
+	if (!Class || !Class->IsChildOf(UActorComponent::StaticClass()))
+	{
+		return FString::Printf(TEXT("Error: %s is not a component class"), *ComponentClass);
+	}
+	if (USCS_Node* Existing = SCS->FindSCSNode(Name))
+	{
+		if (Existing->ComponentTemplate && Existing->ComponentTemplate->GetClass() == Class)
+		{
+			return FString::Printf(TEXT("ok: %s exists"), *Name.ToString());
+		}
+		return FString::Printf(TEXT("Error: %s exists as %s"), *Name.ToString(), Existing->ComponentTemplate ? *Existing->ComponentTemplate->GetClass()->GetName() : TEXT("?"));
+	}
+	const bool bScene = Class->IsChildOf(USceneComponent::StaticClass());
+	if (!Parent.IsNone() && !bScene)
+	{
+		return FString::Printf(TEXT("Error: %s is not a scene component, so it has no parent"), *Class->GetName());
+	}
+	Blueprint->Modify();
+	SCS->Modify();
+	USCS_Node* Node = SCS->CreateNode(Class, Name);
+	if (!Node)
+	{
+		return FString::Printf(TEXT("Error: %s could not be created"), *Name.ToString());
+	}
+	FString Under;
+	if (!Parent.IsNone())
+	{
+		if (USCS_Node* Own = SCS->FindSCSNode(Parent))
+		{
+			Own->AddChildNode(Node);
+			Under = Parent.ToString();
+		}
+		else
+		{
+			// A component of a parent Blueprint, or of the native parent class (e.g. Mesh of a Character)
+			TArray<const UBlueprintGeneratedClass*> Parents;
+			UBlueprintGeneratedClass::GetGeneratedClassesHierarchy(Blueprint->ParentClass, Parents);
+			for (const UBlueprintGeneratedClass* ParentClass : Parents)
+			{
+				if (USCS_Node* Inherited = ParentClass->SimpleConstructionScript ? ParentClass->SimpleConstructionScript->FindSCSNode(Parent) : nullptr)
+				{
+					Node->SetParent(Inherited);
+					SCS->AddNode(Node);
+					Under = Parent.ToString() + TEXT(" (inherited)");
+					break;
+				}
+			}
+			if (Under.IsEmpty() && Blueprint->ParentClass)
+			{
+				if (AActor* Defaults = Cast<AActor>(Blueprint->ParentClass->GetDefaultObject()))
+				{
+					for (UActorComponent* Component : Defaults->GetComponents())
+					{
+						USceneComponent* Scene = Cast<USceneComponent>(Component);
+						if (Scene && Scene->GetFName() == Parent)
+						{
+							Node->SetParent(Scene);
+							SCS->AddNode(Node);
+							Under = Parent.ToString() + TEXT(" (native)");
+							break;
+						}
+					}
+				}
+			}
+			if (Under.IsEmpty())
+			{
+				return FString::Printf(TEXT("Error: no scene component %s in this Blueprint or its parents"), *Parent.ToString());
+			}
+		}
+	}
+	else
+	{
+		// Like + Add with nothing selected: scene components go under the Blueprint's own root
+		USCS_Node* Root = nullptr;
+		if (bScene)
+		{
+			for (USCS_Node* Candidate : SCS->GetRootNodes())
+			{
+				if (Candidate && Candidate->ParentComponentOrVariableName.IsNone() && Cast<USceneComponent>(Candidate->ComponentTemplate))
+				{
+					Root = Candidate;
+					break;
+				}
+			}
+		}
+		if (Root)
+		{
+			Root->AddChildNode(Node);
+			Under = Root->GetVariableName().ToString();
+		}
+		else
+		{
+			SCS->AddNode(Node);
+			Under = bScene ? TEXT("root") : FString();
+		}
+	}
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+	return FString::Printf(TEXT("ok: component %s (%s) %s"), *Name.ToString(), *Class->GetName(),
+		Under.IsEmpty() ? TEXT("on the actor (no transform, so no parent)") : *(TEXT("under ") + Under));
+}
+
+static FProperty* KismoFindProperty(UStruct* Struct, const FString& Name)
+{
+	if (FProperty* Found = FindFProperty<FProperty>(Struct, FName(*Name)))
+	{
+		return Found;
+	}
+	const FString Wanted = Name.Replace(TEXT(" "), TEXT(""));
+	for (TFieldIterator<FProperty> It(Struct); It; ++It)
+	{
+		FProperty* Property = *It;
+		if (Struct->GetAuthoredNameForField(Property).Replace(TEXT(" "), TEXT("")).Equals(Wanted, ESearchCase::IgnoreCase)
+			|| Property->GetDisplayNameText().ToString().Replace(TEXT(" "), TEXT("")).Equals(Wanted, ESearchCase::IgnoreCase))
+		{
+			return Property;
+		}
+	}
+	return nullptr;
+}
+
+/** Sets Object.Path (a path into structs) from editor text like the Details panel. Returns "ok: ..." or "Error: ...". */
+static FString KismoSetProperty(UObject* Object, const FString& Path, const FString& Value)
+{
+	TArray<FString> Parts;
+	Path.ParseIntoArray(Parts, TEXT("."));
+	if (Parts.Num() == 0)
+	{
+		return TEXT("Error: no property");
+	}
+	UStruct* Struct = Object->GetClass();
+	void* Container = Object;
+	FProperty* Top = nullptr;
+	FProperty* Property = nullptr;
+	for (int32 i = 0; i < Parts.Num(); ++i)
+	{
+		Property = KismoFindProperty(Struct, Parts[i]);
+		if (!Property)
+		{
+			TArray<FString> Names;
+			for (TFieldIterator<FProperty> It(Struct); It && Names.Num() < 40; ++It)
+			{
+				if (It->HasAnyPropertyFlags(CPF_Edit))
+				{
+					Names.Add(Struct->GetAuthoredNameForField(*It));
+				}
+			}
+			return FString::Printf(TEXT("Error: %s has no property %s (editable: %s)"), *Struct->GetName(), *Parts[i], *FString::Join(Names, TEXT(", ")));
+		}
+		if (i == 0)
+		{
+			Top = Property;
+		}
+		if (i < Parts.Num() - 1)
+		{
+			FStructProperty* StructProperty = CastField<FStructProperty>(Property);
+			if (!StructProperty)
+			{
+				return FString::Printf(TEXT("Error: %s is not a struct"), *Parts[i]);
+			}
+			Container = StructProperty->ContainerPtrToValuePtr<void>(Container);
+			Struct = StructProperty->Struct;
+		}
+	}
+	// Text import reads "abc" as 0 for numbers and only knows the inner names of enum entries; check like the editor's boxes
+	FString Checked = Value.TrimStartAndEnd();
+	UEnum* Enum = nullptr;
+	if (FByteProperty* ByteProperty = CastField<FByteProperty>(Property))
+	{
+		Enum = ByteProperty->Enum;
+	}
+	else if (FEnumProperty* EnumProperty = CastField<FEnumProperty>(Property))
+	{
+		Enum = EnumProperty->GetEnum();
+	}
+	if (Enum)
+	{
+		if (Enum->GetIndexByNameString(Checked) == INDEX_NONE)
+		{
+			int32 Found = INDEX_NONE;
+			TArray<FString> Entries;
+			for (int32 i = 0; i < Enum->NumEnums() - 1; ++i)
+			{
+				const FString Shown = Enum->GetDisplayNameTextByIndex(i).ToString();
+				Entries.Add(Shown);
+				if (Shown.Equals(Checked, ESearchCase::IgnoreCase))
+				{
+					Found = i;
+				}
+			}
+			if (Found == INDEX_NONE)
+			{
+				return FString::Printf(TEXT("Error: %s takes one of %s"), *Path, *FString::Join(Entries, TEXT(", ")));
+			}
+			Checked = Enum->GetNameStringByIndex(Found);
+		}
+	}
+	else if (CastField<FNumericProperty>(Property) && !Checked.IsNumeric())
+	{
+		return FString::Printf(TEXT("Error: %s takes a number, not %s"), *Path, *Value);
+	}
+	else if (CastField<FBoolProperty>(Property))
+	{
+		if (Checked.Equals(TEXT("true"), ESearchCase::IgnoreCase) || Checked == TEXT("1")) { Checked = TEXT("True"); }
+		else if (Checked.Equals(TEXT("false"), ESearchCase::IgnoreCase) || Checked == TEXT("0")) { Checked = TEXT("False"); }
+		else { return FString::Printf(TEXT("Error: %s takes true or false, not %s"), *Path, *Value); }
+	}
+	Object->Modify();
+	Object->PreEditChange(Top);
+	void* ValuePtr = Property->ContainerPtrToValuePtr<void>(Container);
+	FStringOutputDevice Errors;
+	const TCHAR* Rest = Property->ImportText_Direct(*Checked, ValuePtr, Object, PPF_None, &Errors);
+	FPropertyChangedEvent Event(Top, EPropertyChangeType::ValueSet);
+	Object->PostEditChangeProperty(Event);
+	if (!Rest)
+	{
+		return FString::Printf(TEXT("Error: %s = %s refused%s%s"), *Path, *Value, Errors.IsEmpty() ? TEXT("") : TEXT(": "), *Errors.TrimStartAndEnd());
+	}
+	FString Stored;
+	Property->ExportTextItem_Direct(Stored, ValuePtr, nullptr, Object, PPF_None);
+	if (Enum && Enum->GetIndexByNameString(Stored) != INDEX_NONE)
+	{
+		Stored += TEXT(" (") + Enum->GetDisplayNameTextByIndex(Enum->GetIndexByNameString(Stored)).ToString() + TEXT(")");
+	}
+	return FString::Printf(TEXT("ok: %s = %s"), *Path, *Stored);
+}
+
+FString UKismoLibrary::SetDefault(UBlueprint* Blueprint, FName Component, const FString& Property, const FString& Value)
+{
+	if (!Blueprint)
+	{
+		return TEXT("Error: no Blueprint");
+	}
+	UObject* Target = nullptr;
+	if (Component.IsNone())
+	{
+		// Class defaults; a new variable only exists on the class after a compile
+		const FString First = Property.Contains(TEXT(".")) ? Property.Left(Property.Find(TEXT("."))) : Property;
+		if (!Blueprint->GeneratedClass || !KismoFindProperty(Blueprint->GeneratedClass, First))
+		{
+			FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
+		}
+		Target = Blueprint->GeneratedClass ? Blueprint->GeneratedClass->GetDefaultObject() : nullptr;
+		if (!Target)
+		{
+			return TEXT("Error: the Blueprint has no class (does it compile?)");
+		}
+	}
+	else
+	{
+		USCS_Node* Node = Blueprint->SimpleConstructionScript ? Blueprint->SimpleConstructionScript->FindSCSNode(Component) : nullptr;
+		if (Node)
+		{
+			Target = Node->ComponentTemplate;
+		}
+		else if (Blueprint->GeneratedClass)
+		{
+			// A native component of the parent class lives on the class defaults (like the Details panel edits it)
+			if (AActor* Defaults = Cast<AActor>(Blueprint->GeneratedClass->GetDefaultObject()))
+			{
+				for (UActorComponent* Candidate : Defaults->GetComponents())
+				{
+					if (Candidate && Candidate->GetFName() == Component && Candidate->CreationMethod == EComponentCreationMethod::Native)
+					{
+						Target = Candidate;
+					}
+				}
+			}
+		}
+		if (!Target)
+		{
+			return FString::Printf(TEXT("Error: no component %s of this Blueprint or its native parent (components of a parent Blueprint are not supported)"), *Component.ToString());
+		}
+	}
+	const FString Result = KismoSetProperty(Target, Property, Value);
+	if (Result.StartsWith(TEXT("ok")))
+	{
+		FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+	}
+	return Result;
+}
+
+/** /Game/Dir/Name or /Game/Dir/Name.Name -> package and asset name. */
+static bool KismoSplitAssetPath(const FString& In, FString& OutPackage, FString& OutName)
+{
+	const FString Path = In.TrimStartAndEnd();
+	if (!Path.Split(TEXT("."), &OutPackage, &OutName))
+	{
+		OutPackage = Path;
+		OutName = FPackageName::GetShortName(Path);
+	}
+	return OutPackage.StartsWith(TEXT("/")) && !OutName.IsEmpty() && FPackageName::IsValidLongPackageName(OutPackage);
+}
+
+/** Loads the asset, or creates its package if there is none. OutExisting is set when something is there already. */
+template <typename T>
+static T* KismoFindAsset(const FString& Package, const FString& Name, UObject*& OutExisting)
+{
+	OutExisting = KismoLoadPath(Package + TEXT(".") + Name);
+	return Cast<T>(OutExisting);
+}
+
+FString UKismoLibrary::CreateStruct(const FString& AssetPath, const TArray<FString>& Fields)
+{
+	FString Package, Name;
+	if (!KismoSplitAssetPath(AssetPath, Package, Name))
+	{
+		return FString::Printf(TEXT("Error: %s is not an asset path like /Game/Data/S_Item"), *AssetPath);
+	}
+	UObject* Existing = nullptr;
+	UUserDefinedStruct* Struct = KismoFindAsset<UUserDefinedStruct>(Package, Name, Existing);
+	if (Existing && !Struct)
+	{
+		return FString::Printf(TEXT("Error: %s exists and is a %s"), *AssetPath, *Existing->GetClass()->GetName());
+	}
+	const bool bNew = Struct == nullptr;
+	TArray<FGuid> Placeholders;
+	if (bNew)
+	{
+		UPackage* Outer = CreatePackage(*Package);
+		Struct = FStructureEditorUtils::CreateUserDefinedStruct(Outer, FName(*Name), RF_Public | RF_Standalone | RF_Transactional);
+		if (!Struct)
+		{
+			return TEXT("Error: the struct could not be created");
+		}
+		FAssetRegistryModule::AssetCreated(Struct);
+		for (const FStructVariableDescription& Var : FStructureEditorUtils::GetVarDesc(Struct))
+		{
+			Placeholders.Add(Var.VarGuid);  // the editor starts a struct with one bool; it goes once ours are in
+		}
+	}
+	TArray<FString> Added;
+	for (const FString& Field : Fields)
+	{
+		FName FieldName;
+		FEdGraphPinType Type;
+		FString Error;
+		if (!KismoParseParam(Field, FieldName, Type, Error))
+		{
+			return TEXT("Error: ") + Error;
+		}
+		bool bHave = false;
+		for (const FStructVariableDescription& Var : FStructureEditorUtils::GetVarDesc(Struct))
+		{
+			if (Var.FriendlyName.Equals(FieldName.ToString(), ESearchCase::IgnoreCase))
+			{
+				bHave = true;
+			}
+		}
+		if (bHave)
+		{
+			continue;
+		}
+		if (!FStructureEditorUtils::AddVariable(Struct, Type))
+		{
+			return FString::Printf(TEXT("Error: field %s could not be added"), *FieldName.ToString());
+		}
+		const FGuid Guid = FStructureEditorUtils::GetVarDesc(Struct).Last().VarGuid;
+		FStructureEditorUtils::RenameVariable(Struct, Guid, FieldName.ToString());
+		Added.Add(FString::Printf(TEXT("%s (%s)"), *FieldName.ToString(), *KismoTypeText(Type)));
+	}
+	if (Added.Num() > 0)
+	{
+		for (const FGuid& Guid : Placeholders)
+		{
+			FStructureEditorUtils::RemoveVariable(Struct, Guid);
+		}
+	}
+	Struct->MarkPackageDirty();
+	return FString::Printf(TEXT("ok: struct %s%s%s"), *AssetPath, bNew ? TEXT(" created") : TEXT(" exists"),
+		Added.Num() ? *(TEXT(", new fields: ") + FString::Join(Added, TEXT(", "))) : TEXT(""));
+}
+
+FString UKismoLibrary::CreateEnum(const FString& AssetPath, const TArray<FString>& Entries)
+{
+	FString Package, Name;
+	if (!KismoSplitAssetPath(AssetPath, Package, Name))
+	{
+		return FString::Printf(TEXT("Error: %s is not an asset path like /Game/Data/E_State"), *AssetPath);
+	}
+	UObject* Existing = nullptr;
+	UUserDefinedEnum* Enum = KismoFindAsset<UUserDefinedEnum>(Package, Name, Existing);
+	if (Existing && !Enum)
+	{
+		return FString::Printf(TEXT("Error: %s exists and is a %s"), *AssetPath, *Existing->GetClass()->GetName());
+	}
+	const bool bNew = Enum == nullptr;
+	if (bNew)
+	{
+		UPackage* Outer = CreatePackage(*Package);
+		Enum = Cast<UUserDefinedEnum>(FEnumEditorUtils::CreateUserDefinedEnum(Outer, FName(*Name), RF_Public | RF_Standalone | RF_Transactional));
+		if (!Enum)
+		{
+			return TEXT("Error: the enum could not be created");
+		}
+		FAssetRegistryModule::AssetCreated(Enum);
+	}
+	TArray<FString> Added;
+	for (const FString& Raw : Entries)
+	{
+		const FString Entry = Raw.TrimStartAndEnd();
+		if (Entry.IsEmpty())
+		{
+			continue;
+		}
+		bool bHave = false;
+		for (int32 i = 0; i < Enum->NumEnums() - 1; ++i)
+		{
+			if (Enum->GetDisplayNameTextByIndex(i).ToString().Equals(Entry, ESearchCase::IgnoreCase))
+			{
+				bHave = true;
+			}
+		}
+		if (bHave)
+		{
+			continue;
+		}
+		FEnumEditorUtils::AddNewEnumeratorForUserDefinedEnum(Enum);
+		const int32 Index = Enum->NumEnums() - 2;  // the new one, before _MAX
+		if (!FEnumEditorUtils::SetEnumeratorDisplayName(Enum, Index, FText::FromString(Entry)))
+		{
+			FEnumEditorUtils::RemoveEnumeratorFromUserDefinedEnum(Enum, Index);
+			return FString::Printf(TEXT("Error: %s is not a valid entry name"), *Entry);
+		}
+		Added.Add(Entry);
+	}
+	Enum->MarkPackageDirty();
+	return FString::Printf(TEXT("ok: enum %s%s%s"), *AssetPath, bNew ? TEXT(" created") : TEXT(" exists"),
+		Added.Num() ? *(TEXT(", new entries: ") + FString::Join(Added, TEXT(", "))) : TEXT(""));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Patching a graph: add nodes, wire and unwire pins, delete nodes, type values into pins
+// ---------------------------------------------------------------------------------------------------------------
 static FString KismoPinNames(UEdGraphNode* Node)
 {
 	TArray<FString> Names;
@@ -497,10 +1772,10 @@ static FString KismoPinNames(UEdGraphNode* Node)
 	return FString::Join(Names, TEXT(", "));
 }
 
-/** Finds Graph, Node and Pin, or fills OutError. */
-static UEdGraphPin* KismoFindPin(UBlueprint* Blueprint, FName GraphName, FName NodeName, FName PinName, UEdGraph*& OutGraph, FString& OutError)
+/** Finds Graph and Node, or fills OutError. */
+static UEdGraphNode* KismoFindNodeIn(UObject* Asset, FName GraphName, FName NodeName, UEdGraph*& OutGraph, FString& OutError)
 {
-	OutGraph = Blueprint ? KismoFindGraph(Blueprint, GraphName) : nullptr;
+	OutGraph = KismoGraph(Asset, GraphName);
 	if (!OutGraph)
 	{
 		OutError = FString::Printf(TEXT("Error: no graph %s"), *GraphName.ToString());
@@ -510,6 +1785,16 @@ static UEdGraphPin* KismoFindPin(UBlueprint* Blueprint, FName GraphName, FName N
 	if (!Node)
 	{
 		OutError = FString::Printf(TEXT("Error: no node %s in %s"), *NodeName.ToString(), *GraphName.ToString());
+	}
+	return Node;
+}
+
+/** Finds Graph, Node and Pin, or fills OutError. */
+static UEdGraphPin* KismoFindPin(UObject* Asset, FName GraphName, FName NodeName, FName PinName, UEdGraph*& OutGraph, FString& OutError)
+{
+	UEdGraphNode* Node = KismoFindNodeIn(Asset, GraphName, NodeName, OutGraph, OutError);
+	if (!Node)
+	{
 		return nullptr;
 	}
 	UEdGraphPin* Pin = Node->FindPin(PinName);
@@ -532,18 +1817,19 @@ static UEdGraphPin* KismoFindPin(UBlueprint* Blueprint, FName GraphName, FName N
 	return Pin;
 }
 
-int32 UKismoLibrary::AddGraphNodes(UBlueprint* Blueprint, FName GraphName, const FString& Text, TArray<FString>& OutImported)
+int32 UKismoLibrary::AddGraphNodes(UObject* Asset, FName GraphName, const FString& Text, TArray<FString>& OutImported)
 {
 	OutImported.Reset();
-	UEdGraph* Graph = Blueprint ? KismoFindGraph(Blueprint, GraphName) : nullptr;
+	UEdGraph* Graph = KismoGraph(Asset, GraphName);
 	if (!Graph)
 	{
 		return -1;
 	}
-	Blueprint->Modify();
+	Asset->Modify();
 	Graph->Modify();
 	TSet<UEdGraphNode*> Pasted;
 	FEdGraphUtilities::ImportNodesFromText(Graph, Text, Pasted);
+	KismoAfterPaste(Asset, Graph, Pasted);
 	for (UEdGraphNode* Node : Pasted)
 	{
 		if (Node)
@@ -552,14 +1838,14 @@ int32 UKismoLibrary::AddGraphNodes(UBlueprint* Blueprint, FName GraphName, const
 			OutImported.Add(Node->GetName());
 		}
 	}
-	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+	KismoTouched(Asset, true);
 	return Pasted.Num();
 }
 
-TArray<FString> UKismoLibrary::ListGraphNodes(UBlueprint* Blueprint, FName GraphName)
+TArray<FString> UKismoLibrary::ListGraphNodes(UObject* Asset, FName GraphName)
 {
 	TArray<FString> Names;
-	if (UEdGraph* Graph = Blueprint ? KismoFindGraph(Blueprint, GraphName) : nullptr)
+	if (UEdGraph* Graph = KismoGraph(Asset, GraphName))
 	{
 		for (UEdGraphNode* Node : Graph->Nodes)
 		{
@@ -572,16 +1858,16 @@ TArray<FString> UKismoLibrary::ListGraphNodes(UBlueprint* Blueprint, FName Graph
 	return Names;
 }
 
-FString UKismoLibrary::LinkPins(UBlueprint* Blueprint, FName GraphName, FName NodeA, FName PinA, FName NodeB, FName PinB)
+FString UKismoLibrary::LinkPins(UObject* Asset, FName GraphName, FName NodeA, FName PinA, FName NodeB, FName PinB)
 {
 	UEdGraph* Graph = nullptr;
 	FString Error;
-	UEdGraphPin* A = KismoFindPin(Blueprint, GraphName, NodeA, PinA, Graph, Error);
+	UEdGraphPin* A = KismoFindPin(Asset, GraphName, NodeA, PinA, Graph, Error);
 	if (!A)
 	{
 		return Error;
 	}
-	UEdGraphPin* B = KismoFindPin(Blueprint, GraphName, NodeB, PinB, Graph, Error);
+	UEdGraphPin* B = KismoFindPin(Asset, GraphName, NodeB, PinB, Graph, Error);
 	if (!B)
 	{
 		return Error;
@@ -592,22 +1878,22 @@ FString UKismoLibrary::LinkPins(UBlueprint* Blueprint, FName GraphName, FName No
 	{
 		return FString::Printf(TEXT("Error: %s.%s -> %s.%s refused: %s"), *NodeA.ToString(), *PinA.ToString(), *NodeB.ToString(), *PinB.ToString(), *Response.Message.ToString());
 	}
-	Blueprint->Modify();
+	Asset->Modify();
 	Graph->Modify();
 	if (!Schema->TryCreateConnection(A, B))
 	{
 		return FString::Printf(TEXT("Error: %s.%s -> %s.%s not connected"), *NodeA.ToString(), *PinA.ToString(), *NodeB.ToString(), *PinB.ToString());
 	}
-	FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+	KismoTouched(Asset, false);
 	const FString Note = Response.Message.IsEmpty() ? FString() : FString::Printf(TEXT(" (%s)"), *Response.Message.ToString());
 	return FString::Printf(TEXT("ok: %s.%s -> %s.%s%s"), *NodeA.ToString(), *PinA.ToString(), *NodeB.ToString(), *PinB.ToString(), *Note);
 }
 
-FString UKismoLibrary::UnlinkPins(UBlueprint* Blueprint, FName GraphName, FName NodeA, FName PinA, FName NodeB, FName PinB)
+FString UKismoLibrary::UnlinkPins(UObject* Asset, FName GraphName, FName NodeA, FName PinA, FName NodeB, FName PinB)
 {
 	UEdGraph* Graph = nullptr;
 	FString Error;
-	UEdGraphPin* A = KismoFindPin(Blueprint, GraphName, NodeA, PinA, Graph, Error);
+	UEdGraphPin* A = KismoFindPin(Asset, GraphName, NodeA, PinA, Graph, Error);
 	if (!A)
 	{
 		return Error;
@@ -615,13 +1901,13 @@ FString UKismoLibrary::UnlinkPins(UBlueprint* Blueprint, FName GraphName, FName 
 	UEdGraphPin* B = nullptr;
 	if (!NodeB.IsNone())
 	{
-		B = KismoFindPin(Blueprint, GraphName, NodeB, PinB, Graph, Error);
+		B = KismoFindPin(Asset, GraphName, NodeB, PinB, Graph, Error);
 		if (!B)
 		{
 			return Error;
 		}
 	}
-	Blueprint->Modify();
+	Asset->Modify();
 	Graph->Modify();
 	const UEdGraphSchema* Schema = Graph->GetSchema();
 	int32 Broken = 0;
@@ -638,38 +1924,35 @@ FString UKismoLibrary::UnlinkPins(UBlueprint* Blueprint, FName GraphName, FName 
 		Broken = A->LinkedTo.Num();
 		Schema->BreakPinLinks(*A, true);
 	}
-	FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+	KismoTouched(Asset, false);
 	return FString::Printf(TEXT("ok: %d links broken"), Broken);
 }
 
-FString UKismoLibrary::RemoveGraphNode(UBlueprint* Blueprint, FName GraphName, FName NodeName)
+FString UKismoLibrary::RemoveGraphNode(UObject* Asset, FName GraphName, FName NodeName)
 {
-	UEdGraph* Graph = Blueprint ? KismoFindGraph(Blueprint, GraphName) : nullptr;
-	if (!Graph)
-	{
-		return FString::Printf(TEXT("Error: no graph %s"), *GraphName.ToString());
-	}
-	UEdGraphNode* Node = KismoFindNode(Graph, NodeName);
+	UEdGraph* Graph = nullptr;
+	FString Error;
+	UEdGraphNode* Node = KismoFindNodeIn(Asset, GraphName, NodeName, Graph, Error);
 	if (!Node)
 	{
-		return FString::Printf(TEXT("Error: no node %s in %s"), *NodeName.ToString(), *GraphName.ToString());
+		return Error;
 	}
 	if (!Node->CanUserDeleteNode())
 	{
 		return FString::Printf(TEXT("Error: %s can't be deleted (the editor doesn't allow it either)"), *NodeName.ToString());
 	}
-	Blueprint->Modify();
+	Asset->Modify();
 	Graph->Modify();
-	FBlueprintEditorUtils::RemoveNode(Blueprint, Node, /*bDontRecompile=*/true);
-	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+	KismoDeleteNode(Asset, Node);
+	KismoTouched(Asset, true);
 	return FString::Printf(TEXT("ok: %s removed"), *NodeName.ToString());
 }
 
-FString UKismoLibrary::SetPinDefault(UBlueprint* Blueprint, FName GraphName, FName NodeName, FName PinName, const FString& Value)
+FString UKismoLibrary::SetPinDefault(UObject* Asset, FName GraphName, FName NodeName, FName PinName, const FString& Value)
 {
 	UEdGraph* Graph = nullptr;
 	FString Error;
-	UEdGraphPin* Pin = KismoFindPin(Blueprint, GraphName, NodeName, PinName, Graph, Error);
+	UEdGraphPin* Pin = KismoFindPin(Asset, GraphName, NodeName, PinName, Graph, Error);
 	if (!Pin)
 	{
 		return Error;
@@ -703,12 +1986,23 @@ FString UKismoLibrary::SetPinDefault(UBlueprint* Blueprint, FName GraphName, FNa
 		{
 			if (Enum->GetIndexByNameString(Value) == INDEX_NONE)
 			{
+				// User enums store NewEnumerator0..N; accept the names the editor shows
+				int32 Found = INDEX_NONE;
 				TArray<FString> Entries;
 				for (int32 i = 0; i < Enum->NumEnums() - 1; ++i)
 				{
-					Entries.Add(Enum->GetNameStringByIndex(i));
+					const FString Shown = Enum->GetDisplayNameTextByIndex(i).ToString();
+					Entries.Add(Shown);
+					if (Shown.Equals(Value, ESearchCase::IgnoreCase))
+					{
+						Found = i;
+					}
 				}
-				return FString::Printf(TEXT("Error: %s.%s takes one of %s"), *NodeName.ToString(), *PinName.ToString(), *FString::Join(Entries, TEXT(", ")));
+				if (Found == INDEX_NONE)
+				{
+					return FString::Printf(TEXT("Error: %s.%s takes one of %s"), *NodeName.ToString(), *PinName.ToString(), *FString::Join(Entries, TEXT(", ")));
+				}
+				Checked = Enum->GetNameStringByIndex(Found);
 			}
 		}
 	}
@@ -741,7 +2035,7 @@ FString UKismoLibrary::SetPinDefault(UBlueprint* Blueprint, FName GraphName, FNa
 	{
 		return FString::Printf(TEXT("Error: %s.%s = %s refused: %s"), *NodeName.ToString(), *PinName.ToString(), *Value, *Invalid);
 	}
-	Blueprint->Modify();
+	Asset->Modify();
 	Graph->Modify();
 	if (Object || Category == UEdGraphSchema_K2::PC_Object || Category == UEdGraphSchema_K2::PC_Class
 		|| Category == UEdGraphSchema_K2::PC_SoftObject || Category == UEdGraphSchema_K2::PC_SoftClass
@@ -757,8 +2051,41 @@ FString UKismoLibrary::SetPinDefault(UBlueprint* Blueprint, FName GraphName, FNa
 	{
 		Schema->TrySetDefaultValue(*Pin, Plain);
 	}
-	FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
-	return FString::Printf(TEXT("ok: %s.%s = %s"), *NodeName.ToString(), *PinName.ToString(), *Value);
+	KismoTouched(Asset, false);
+	return FString::Printf(TEXT("ok: %s.%s = %s"), *NodeName.ToString(), *PinName.ToString(), *Checked);
+}
+
+FString UKismoLibrary::SetNodeProperty(UObject* Asset, FName GraphName, FName NodeName, const FString& Property, const FString& Value)
+{
+	UEdGraph* Graph = nullptr;
+	FString Error;
+	UEdGraphNode* Node = KismoFindNodeIn(Asset, GraphName, NodeName, Graph, Error);
+	if (!Node)
+	{
+		return Error;
+	}
+	UObject* Target = Node;
+	UMaterialGraphNode* MaterialNode = Cast<UMaterialGraphNode>(Node);
+	if (MaterialNode && MaterialNode->MaterialExpression)
+	{
+		Target = MaterialNode->MaterialExpression;  // what the material editor's Details panel shows
+	}
+	Asset->Modify();
+	const FString Result = KismoSetProperty(Target, Property, Value);
+	if (!Result.StartsWith(TEXT("ok")))
+	{
+		return Result;
+	}
+	if (MaterialNode)
+	{
+		MaterialNode->ReconstructNode();  // title and pins follow the expression (e.g. a parameter's name)
+	}
+	else
+	{
+		Node->ReconstructNode();
+	}
+	KismoTouched(Asset, true);
+	return Result;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -837,14 +2164,14 @@ FString UKismoLibrary::RenderWidget(UWidgetBlueprint* Blueprint, const FString& 
 	return Result;
 }
 
-FString UKismoLibrary::RenderGraph(UBlueprint* Blueprint, FName GraphName, const FString& PngPath, int32 MaxSize)
+FString UKismoLibrary::RenderGraph(UObject* Asset, FName GraphName, const FString& PngPath, int32 MaxSize)
 {
 	FString Error;
 	if (!KismoCanRender(Error))
 	{
 		return Error;
 	}
-	UEdGraph* Graph = Blueprint ? KismoFindGraph(Blueprint, GraphName) : nullptr;
+	UEdGraph* Graph = KismoGraph(Asset, GraphName);
 	if (!Graph)
 	{
 		return FString::Printf(TEXT("Error: no graph %s"), *GraphName.ToString());

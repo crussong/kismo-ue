@@ -59,6 +59,91 @@
           ]
         }
       ]
+    },
+    "hello_mood": {
+      "asset": "/Game/KismoExample/E_KismoMood",
+      "kind": "enum",
+      "entries": [
+        "Calm",
+        "Angry"
+      ]
+    },
+    "hello_loot": {
+      "asset": "/Game/KismoExample/S_KismoLoot",
+      "kind": "struct",
+      "fields": [
+        "Item:name",
+        "Amount:int",
+        "Mood:enum:/Game/KismoExample/E_KismoMood"
+      ]
+    },
+    "hello_chest": {
+      "asset": "/Game/KismoExample/BP_KismoChest",
+      "kind": "members",
+      "create": "/Script/Engine.Actor",
+      "variables": [
+        {
+          "name": "Loot",
+          "type": "struct:/Game/KismoExample/S_KismoLoot[]"
+        },
+        {
+          "name": "Mood",
+          "type": "enum:/Game/KismoExample/E_KismoMood"
+        },
+        {
+          "name": "Speed",
+          "type": "float",
+          "default": 600
+        }
+      ],
+      "functions": [
+        {
+          "name": "TakeLoot",
+          "inputs": [
+            "Who:object:Actor"
+          ],
+          "outputs": [
+            "Got:int"
+          ]
+        }
+      ],
+      "dispatchers": [
+        {
+          "name": "OnLooted",
+          "params": [
+            "Who:object:Actor",
+            "Amount:int"
+          ]
+        }
+      ],
+      "components": [
+        {
+          "name": "Box",
+          "class": "StaticMeshComponent",
+          "set": {
+            "StaticMesh": "/Engine/BasicShapes/Cube.Cube"
+          }
+        },
+        {
+          "name": "Lid",
+          "class": "StaticMeshComponent",
+          "parent": "Box",
+          "set": {
+            "StaticMesh": "/Engine/BasicShapes/Cube.Cube",
+            "RelativeLocation.Z": 60
+          }
+        }
+      ],
+      "defaults": {
+        "Mood": "Angry"
+      }
+    },
+    "hello_material": {
+      "asset": "/Game/KismoExample/M_KismoHello",
+      "kind": "graph",
+      "graph": "Material",
+      "text": "hello_material.txt",
+      "create": "Material"
     }
   }
 }

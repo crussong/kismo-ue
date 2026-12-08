@@ -12,7 +12,7 @@ Two routes to the editor, picked per call (KISMO_MODE=auto, the default):
 KISMO_MODE=live or KISMO_MODE=headless forces one route.
 
 Tools: kismo_status, kismo_list_graphs, kismo_describe, kismo_diff, kismo_export, kismo_render, kismo_patch,
-kismo_apply, kismo_compile.
+kismo_apply, kismo_check, kismo_compile.
 """
 import argparse
 import base64
@@ -30,21 +30,25 @@ sys.path.insert(0, HERE)
 import kismo_apply  # noqa: E402  (outside the editor this only defines functions)
 import kismo_describe  # noqa: E402
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 PROTOCOL = "2025-06-18"
 CFG = {"engine": None, "project": None, "mode": "auto"}
 
-INSTRUCTIONS = """Kismo reads and writes Unreal Engine Blueprints and widget Blueprints as the text the editor copies to the
-clipboard (Ctrl+C on nodes).
+INSTRUCTIONS = """Kismo reads and writes Unreal Engine Blueprints, widget Blueprints, Animation Blueprints and materials as
+the text the editor copies to the clipboard (Ctrl+C on nodes).
 Read: kismo_list_graphs for an overview, kismo_describe for a short outline of graphs and widget trees (node names,
 exec flow, where inputs come from, typed values), kismo_export for the full text, kismo_render to SEE a widget or graph
 as a picture.
-Change a few nodes: kismo_patch (add a snippet of nodes, link/unlink pins, remove nodes, set pin values) on node names
-from kismo_describe. Rebuild a whole graph or widget tree: kismo_apply (replaces ALL nodes; a function keeps its entry
-node). Both compile, report every compiler message, and save only with 0 errors; a failed change is rolled back.
-Check: kismo_describe or kismo_diff against the text from before, and kismo_render to look at the result.
-Variables a graph uses must exist: add them in the same job ('variables'). Batch work into few calls: without a live
-editor each call starts a headless editor (10 to 30 s). kismo_status tells which route is active."""
+Build from nothing: kismo_apply jobs create the asset and add variables, functions with inputs and outputs, event
+dispatchers, components and class defaults (kind members, or before a graph), and user structs and enums (kinds struct,
+enum). Change a few nodes: kismo_patch (add a snippet, link/unlink pins, remove nodes, set pin values, set node
+properties) on node names from kismo_describe. Rebuild a whole graph or widget tree: kismo_apply (replaces ALL nodes;
+the nodes the editor never deletes, like a function entry, Output Pose or the material output, stay and take their links
+from the text). Both compile, report every compiler message plus hints about typical traps, and save only with 0 errors;
+a failed change is rolled back. check: true (or kismo_check) does everything without saving.
+Check: kismo_check for compile errors and traps, kismo_describe or kismo_diff against the text from before, kismo_render
+to look at the result. Batch work into few calls: without a live editor each call starts a headless editor (10 to 30 s).
+kismo_status tells which route is active."""
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -214,9 +218,12 @@ def tool_apply(args):
         kind = j.get("kind", "graph")
         job = {"name": j.get("name") or "%s:%s" % (j["asset"].rsplit("/", 1)[1], j.get("graph", kind)),
                "asset": kismo_apply.asset_from_arg(j["asset"]), "kind": kind}
-        for k in ("graph", "create", "variables"):
+        for k in ("graph", "create", "skeleton", "variables", "dispatchers", "functions", "components", "defaults",
+                  "fields", "entries"):
             if j.get(k):
                 job[k] = j[k]
+        if args.get("check"):
+            job["dry_run"] = True
         if kind in ("graph", "widget"):
             if j.get("text_file"):
                 job["text"] = os.path.abspath(j["text_file"])
@@ -242,7 +249,8 @@ def tool_apply(args):
     finally:
         for p in temps:
             os.remove(p)
-    return ok, "\n".join(lines + ["(%s)" % route, "OK: everything compiled and saved" if ok else "FAILED: see above"])
+    done = "OK: everything compiled, nothing saved (check)" if args.get("check") else "OK: everything compiled and saved"
+    return ok, "\n".join(lines + ["(%s)" % route, done if ok else "FAILED: see above"])
 
 
 def text_arg(args, key):
@@ -310,6 +318,8 @@ def tool_patch(args):
            "ops": []}
     if args.get("variables"):
         job["variables"] = args["variables"]
+    if args.get("check"):
+        job["dry_run"] = True
     for i, op in enumerate(args["ops"]):
         op = dict(op)
         if "add_file" in op:
@@ -318,7 +328,8 @@ def tool_patch(args):
                 return False, "ERROR op %d: add_file not found: %s" % (i, op["add_file"])
         job["ops"].append(op)
     ok, lines, route = run([job])
-    return ok, "\n".join(lines + ["(%s)" % route, "OK: patched, compiled and saved" if ok else "FAILED: see above"])
+    done = "OK: patched and compiled, nothing saved (check)" if args.get("check") else "OK: patched, compiled and saved"
+    return ok, "\n".join(lines + ["(%s)" % route, done if ok else "FAILED: see above"])
 
 
 def tool_render(args):
@@ -347,20 +358,39 @@ def tool_render(args):
     return ok, content
 
 
+def tool_check(args):
+    """Compile without saving and list hints for every graph; or lint copy/paste text offline."""
+    text = text_arg(args, "text")
+    parts, ok = [], True
+    if text is not None:
+        hints = kismo_describe.lint(text)
+        parts.append("%s: %s" % (args.get("text_file") or "text", "%d hints" % len(hints) if hints else "nothing stands out"))
+        parts.extend("Hint: " + h for h in hints)
+    assets = [kismo_apply.asset_from_arg(a) for a in args.get("assets") or []]
+    if assets:
+        ok, lines, route = run([{"name": a.rsplit("/", 1)[1], "mode": "check", "asset": a} for a in assets])
+        parts.extend(lines + ["(%s)" % route])
+    if not parts:
+        return False, "ERROR give assets, text or text_file"
+    return ok, "\n".join(parts)
+
+
 def tool_compile(args):
     a = kismo_apply.asset_from_arg(args["asset"])
     ok, lines, route = run([{"name": a, "mode": "compile", "asset": a, "save": bool(args.get("save"))}])
     return ok, "\n".join(lines + ["(%s)" % route])
 
 
+TYPES = ("Types are text: bool, int, int64, byte, float, double, string, name, text, vector, vector2d, rotator, "
+         "transform, color, linearcolor, or object:/class:/softobject:/softclass:/interface:/struct:/enum: plus a path "
+         "(/Script/Engine.Actor, /Game/BP_Door, /Game/Data/S_Item) or a short native name (Actor). [] makes an array.")
+PARAMS = {"type": "array", "items": {"type": "string"}, "description": "\"Name:type\" entries. " + TYPES}
 VARIABLE = {
     "type": "object",
-    "description": "A member variable. Either type (bool, int, int64, real, string, name, text, byte; real takes "
-                   "sub 'double' or 'float'), object (a class path like /Script/Engine.Actor) or struct (like "
-                   "/Script/CoreUObject.Vector). array: true makes it an array. Existing variables are kept.",
-    "properties": {"name": {"type": "string"}, "type": {"type": "string"}, "sub": {"type": "string"},
-                   "object": {"type": "string"}, "struct": {"type": "string"}, "array": {"type": "boolean"}},
-    "required": ["name"],
+    "description": "A member variable: name, type (" + TYPES + "), optional default as the editor writes it (600, "
+                   "true, (X=1,Y=2,Z=3)). Existing variables are kept.",
+    "properties": {"name": {"type": "string"}, "type": {"type": "string"}, "default": {}},
+    "required": ["name", "type"],
 }
 ASSETS = {"type": "array", "items": {"type": "string"}, "minItems": 1,
           "description": "Asset paths like /Game/UI/WBP_Menu (no .Name suffix). /Engine/... works too."}
@@ -373,8 +403,9 @@ TOOLS = [
      "annotations": {"readOnlyHint": True},
      "fn": tool_status},
     {"name": "kismo_list_graphs",
-     "description": "List an asset's graphs (event graph, construction script, functions, macros) with node counts, "
-                    "its parent class, and for widget Blueprints the widget count.",
+     "description": "List an asset's graphs (event graph, construction script, functions, macros, event "
+                    "dispatchers; anim graph, state machines, states and transitions; Material for a material) with "
+                    "node counts, its type and parent class, and for widget Blueprints the widget count.",
      "inputSchema": {"type": "object", "properties": {"assets": ASSETS}, "required": ["assets"]},
      "annotations": {"readOnlyHint": True},
      "fn": tool_list_graphs},
@@ -393,24 +424,52 @@ TOOLS = [
      "annotations": {"readOnlyHint": True},
      "fn": tool_export},
     {"name": "kismo_apply",
-     "description": "Write Blueprints. Each job can create the asset, add member variables, then replace one graph "
-                    "(kind graph: ALL its nodes, a function keeps its entry node) or the whole widget tree (kind "
-                    "widget) with copy/paste text, or only add variables (kind variables), or forward a parent "
-                    "function to a custom event (kind override). Then it compiles, lists every warning and error and "
-                    "every node the editor refused, and saves only with 0 errors. Batch jobs into one call.",
+     "description": "Write Blueprints, Animation Blueprints, materials, structs and enums. Each job can create the "
+                    "asset, add variables, event dispatchers, functions (inputs, outputs, pure), components (with "
+                    "parents and property values) and class defaults, then replace one graph (kind graph: ALL its "
+                    "nodes; nodes the editor never deletes, like a function entry, Output Pose or the material output, "
+                    "stay and take their links from the text) or the whole widget tree (kind widget). Kind members "
+                    "does only the member steps; kinds struct and enum create user structs (fields) and enums "
+                    "(entries); kind override forwards a parent function to a custom event. Every member step is safe "
+                    "to repeat. Then it compiles, lists every warning, error, refused node and hint about typical "
+                    "traps, and saves only with 0 errors. check: true saves nothing. Order jobs so types exist before "
+                    "they are used (enum, struct, then the Blueprint). Batch jobs into one call.",
      "inputSchema": {"type": "object", "properties": {"jobs": {"type": "array", "minItems": 1, "items": {
          "type": "object",
          "properties": {
              "asset": {"type": "string", "description": "/Game/Path/BP_Name"},
-             "kind": {"type": "string", "enum": ["graph", "widget", "variables", "override"], "default": "graph"},
-             "graph": {"type": "string", "description": "Graph name (kind graph), or the parent function (override)"},
+             "kind": {"type": "string", "enum": ["graph", "widget", "members", "struct", "enum", "override", "variables"],
+                      "default": "graph"},
+             "graph": {"type": "string", "description": "Graph name (kind graph; Material for a material), or the "
+                                                        "parent function (override)"},
              "text": {"type": "string", "description": "The copy/paste text (graph, widget), or the custom event name (override)"},
              "text_file": {"type": "string", "description": "Instead of text: a file with the copy/paste text"},
-             "create": {"type": "string", "description": "Create the asset if missing, with this parent class, "
-                                                         "e.g. /Script/Engine.Actor or /Script/UMG.UserWidget"},
+             "create": {"type": "string", "description": "Create the asset if missing: a parent class (/Script/Engine.Actor, "
+                                                         "/Script/UMG.UserWidget, /Script/Engine.AnimInstance with "
+                                                         "skeleton) or Material"},
+             "skeleton": {"type": "string", "description": "For a new Animation Blueprint: the skeleton asset path"},
              "variables": {"type": "array", "items": VARIABLE},
+             "functions": {"type": "array", "items": {"type": "object", "properties": {
+                 "name": {"type": "string"}, "inputs": PARAMS, "outputs": PARAMS, "pure": {"type": "boolean"}},
+                 "required": ["name"]}},
+             "dispatchers": {"type": "array", "items": {"type": "object", "properties": {
+                 "name": {"type": "string"}, "params": PARAMS}, "required": ["name"]}},
+             "components": {"type": "array", "items": {"type": "object", "properties": {
+                 "name": {"type": "string"},
+                 "class": {"type": "string", "description": "e.g. StaticMeshComponent, PointLightComponent, or a path"},
+                 "parent": {"type": "string", "description": "A scene component of this Blueprint, a parent Blueprint "
+                                                            "or the native parent (e.g. Mesh). Empty: the root."},
+                 "set": {"type": "object", "description": "Property -> value, e.g. {\"StaticMesh\": "
+                                                         "\"/Engine/BasicShapes/Cube.Cube\", \"RelativeLocation.Z\": 50}"}},
+                 "required": ["name", "class"]}},
+             "defaults": {"type": "object", "description": "Class defaults: property -> value (variables included)"},
+             "fields": {"type": "array", "items": {"type": "string"}, "description": "kind struct: \"Name:type\""},
+             "entries": {"type": "array", "items": {"type": "string"}, "description": "kind enum: entry names"},
              "name": {"type": "string", "description": "Optional label for the messages"}},
-         "required": ["asset"]}}}, "required": ["jobs"]},
+         "required": ["asset"]}},
+         "check": {"type": "boolean", "description": "Dry run: do and compile everything, report errors and hints, "
+                                                      "save nothing (new assets are removed again)"}},
+         "required": ["jobs"]},
      "annotations": {"destructiveHint": True},
      "fn": tool_apply},
     {"name": "kismo_describe",
@@ -441,12 +500,16 @@ TOOLS = [
                     "taken get a _k1 suffix, and later ops may use the snippet's names), {link: [\"A.then\", "
                     "\"B.execute\"]} wires two pins with the editor's rules, {unlink: [\"A.then\"]} or [\"A.then\", "
                     "\"B.execute\"] removes wires, {remove: \"Node\"} deletes a node, {set: [\"Node.Pin\", \"value\"]} "
-                    "types a value into an unwired input. Node names come from kismo_describe. Then it compiles and "
-                    "saves with 0 errors; if an op or the compile fails, nothing is saved and the asset is reloaded.",
+                    "types a value into an unwired input, {prop: [\"Node.Property\", \"value\"]} sets a node "
+                    "property (on material nodes the expression's: ParameterName, Constant, R, Texture, ...). Works "
+                    "on Blueprint, Animation Blueprint and material graphs (graph Material). Node names come from "
+                    "kismo_describe. Then it compiles and saves with 0 errors; if an op or the compile fails, nothing "
+                    "is saved and the asset is reloaded. check: true saves nothing.",
      "inputSchema": {"type": "object", "properties": {
          "asset": {"type": "string"}, "graph": {"type": "string", "description": "e.g. EventGraph"},
          "ops": {"type": "array", "minItems": 1, "items": {"type": "object"}},
-         "variables": {"type": "array", "items": VARIABLE}},
+         "variables": {"type": "array", "items": VARIABLE},
+         "check": {"type": "boolean", "description": "Dry run: patch and compile, report, save nothing"}},
          "required": ["asset", "graph", "ops"]},
      "annotations": {"destructiveHint": True},
      "fn": tool_patch},
@@ -467,8 +530,20 @@ TOOLS = [
          "required": ["assets"]},
      "annotations": {"readOnlyHint": True},
      "fn": tool_render},
+    {"name": "kismo_check",
+     "description": "Check without saving. assets: compile each and list errors, warnings and hints about typical "
+                    "traps in every graph: nodes whose exec input is not wired (they never run), results nobody "
+                    "uses, pure nodes that run again for every node reading them (and copy their literal data into "
+                    "the bytecode each time) or on every ForEachLoop step, dangling reroutes, nodes on top of each "
+                    "other, a material output with nothing connected. text / text_file: the same hints for copy/paste "
+                    "text, offline. To check a change before saving it, use kismo_apply or kismo_patch with check: true.",
+     "inputSchema": {"type": "object", "properties": {
+         "assets": ASSETS, "text": {"type": "string"}, "text_file": {"type": "string"}}},
+     "annotations": {"readOnlyHint": True},
+     "fn": tool_check},
     {"name": "kismo_compile",
-     "description": "Compile one Blueprint and list every warning and error. save: true saves it when there are 0 errors.",
+     "description": "Compile one Blueprint or material and list every warning and error. save: true saves it when "
+                    "there are 0 errors.",
      "inputSchema": {"type": "object", "properties": {"asset": {"type": "string"}, "save": {"type": "boolean"}},
                      "required": ["asset"]},
      "fn": tool_compile},

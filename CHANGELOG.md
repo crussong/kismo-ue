@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 (2026-12-08)
+
+- Blueprints from zero: jobs add variables (types as text, with defaults), functions with inputs and outputs (pure
+  or not), event dispatchers, components under own, inherited or native parents, component settings and class
+  defaults. Job kinds `members`, `struct` and `enum` create and extend structs and enums. Plugin: `AddVariable`,
+  `AddFunction`, `AddEventDispatcher`, `AddComponent`, `SetDefault`, `CreateStruct`, `CreateEnum`.
+- Check without saving: `--check`, `--check-asset` and `check: true` in the MCP tools run everything, compile, and
+  throw it away (reload, or remove new assets). Hints for typical traps after every graph: loose exec inputs,
+  unused results, pure nodes read many times (the bytecode bloat trap), stacked nodes, dangling reroutes, empty
+  material outputs. `kismo_describe.py --lint` and MCP tool `kismo_check`.
+- Materials and Animation Blueprints: export, apply, patch, describe, check and render material graphs, AnimGraphs,
+  state machines, states and transitions. Material compiles report shader errors. Patch op `prop` and plugin
+  `SetNodeProperty` set node properties such as a parameter's name. Kept nodes (Material Output, Output Pose,
+  results, Entry) take over the links of their pasted copy.
+- Values for properties, pins and defaults are checked (numbers, bools, enum entries by display name).
+- The graph functions of the plugin take any asset (`UObject*`) instead of `UBlueprint*`.
+
 ## 0.4.0 (2026-12-08)
 
 - Outlines: `kismo_describe.py` turns graph and widget text into a short outline (about 20 times smaller: node

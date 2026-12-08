@@ -8,7 +8,7 @@ public class Kismo : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine" });
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"UnrealEd", "BlueprintGraph", "Kismet", "KismetCompiler", "UMG", "UMGEditor", "Slate", "SlateCore", "RenderCore", "ImageCore", "GraphEditor"
+			"UnrealEd", "BlueprintGraph", "Kismet", "KismetCompiler", "UMG", "UMGEditor", "Slate", "SlateCore", "RenderCore", "ImageCore", "GraphEditor", "RHI", "AssetRegistry"
 		});
 	}
 }

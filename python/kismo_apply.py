@@ -1,13 +1,19 @@
-"""kismo_apply: write Blueprint graphs and widget trees from text files, headless, with the Kismo plugin.
+"""kismo_apply: write Blueprints, materials and widget trees from text files, headless, with the Kismo plugin.
 
 Usage (editor closed):
 
     python kismo_apply.py --config kismo.json            # every job in the config
     python kismo_apply.py --config kismo.json hello      # only the named jobs
 
-For each job it can create the asset, add member variables, replace a graph or a widget tree with the copy/paste
-text, compile, print every compiler warning and error, and save only when there are 0 errors. Nodes the editor
-refused on import (fewer imported than 'Begin Object' blocks in the text) are reported as errors by name.
+For each job it can create the asset, add variables, functions, event dispatchers and components, set defaults,
+replace a graph or a widget tree with the copy/paste text, compile, print every compiler warning and error, and save
+only when there are 0 errors. Nodes the editor refused on import (fewer imported than 'Begin Object' blocks in the
+text) are reported as errors by name. After each graph it prints hints about typical traps (see kismo_describe --lint).
+
+Check without saving (a dry run: everything is done and compiled, then thrown away):
+
+    python kismo_apply.py --config kismo.json --check            # every job; new assets are removed again
+    python kismo_apply.py --check-asset /Game/BP_Door --config kismo.json   # compile + hints for an existing asset
 
 Export (the way back: asset -> text, like Ctrl+A, Ctrl+C):
 
@@ -30,6 +36,8 @@ A job of kind "patch" changes part of a graph instead of replacing it. Its "ops"
     {"unlink": ["A.then"]} / {"unlink": ["A.then", "B.execute"]}   break all wires of a pin / one wire
     {"remove": "NodeName"}                              delete a node
     {"set": ["Node.Pin", "value"]}                      type a value into an unwired input pin
+    {"prop": ["Node.Property", "value"]}                set a node property (material nodes: their expression's,
+                                                        e.g. MaterialGraphNode_1.ParameterName)
 
 If an op or the compile fails, nothing is saved and the asset is reloaded from disk.
 
@@ -50,14 +58,32 @@ Config (JSON, paths relative to the config file):
           "create": "/Script/Engine.Actor",                  # optional: create the asset with this parent class if missing
           "variables": [                                     # optional: member variables added before the paste
             {"name": "bSaidHello", "type": "bool"},
-            {"name": "Speed", "type": "real", "sub": "double"},
-            {"name": "Names", "type": "string", "array": true},
-            {"name": "Target", "object": "/Script/Engine.Actor"},
-            {"name": "Spots", "struct": "/Script/CoreUObject.Vector", "array": true}
-          ]
-        }
+            {"name": "Speed", "type": "float", "default": 600},
+            {"name": "Names", "type": "string[]"},
+            {"name": "Target", "type": "object:/Script/Engine.Actor"},
+            {"name": "Items", "type": "struct:/Game/Data/S_Item[]"}
+          ],
+          "dispatchers": [{"name": "OnOpened", "params": ["ByWho:object:Actor"]}],
+          "functions": [{"name": "AddScore", "inputs": ["Amount:int"], "outputs": ["NewScore:int"], "pure": false}],
+          "components": [{"name": "Body", "class": "StaticMeshComponent", "parent": "",
+                          "set": {"StaticMesh": "/Engine/BasicShapes/Cube.Cube", "RelativeLocation.Z": 50}}],
+          "defaults": {"Speed": 750}                         # class defaults, after a compile
+        },
+        "item": {"asset": "/Game/Data/S_Item", "kind": "struct", "fields": ["Name:string", "Count:int"]},
+        "state": {"asset": "/Game/Data/E_State", "kind": "enum", "entries": ["Closed", "Open"]},
+        "glow": {"asset": "/Game/FX/M_Glow", "kind": "graph", "graph": "Material", "text": "glow.txt",
+                 "create": "Material"},
+        "anim": {"asset": "/Game/Anim/ABP_Hero", "kind": "graph", "graph": "AnimGraph", "text": "anim.txt",
+                 "create": "/Script/Engine.AnimInstance", "skeleton": "/Game/Mannequin/SK_Mannequin_Skeleton"}
       }
     }
+
+Types are written as text: bool, int, int64, byte, float, double, string, name, text, vector, vector2d, rotator,
+transform, color, linearcolor, or object:/class:/softobject:/softclass:/interface:/struct:/enum: followed by a path
+(/Script/Engine.Actor, /Game/BP_Door, /Game/Data/S_Item) or a short native name (Actor). A [] suffix makes an array.
+Every member step is safe to run again: what exists stays. Kinds: graph, widget, patch, override, members (only the
+member steps), struct, enum. The older variable keys ("type": "real", "sub": "double"; "object"; "struct"; "array")
+still work.
 """
 import argparse
 import json
@@ -89,6 +115,10 @@ def run_outside():
     ap.add_argument("--render", metavar="DIR", help="pictures instead: PNGs of the --asset widget trees and graphs in DIR")
     ap.add_argument("--asset", action="append", default=[],
                     help="with --export or --render: a whole asset (/Game/...), repeatable")
+    ap.add_argument("--check", action="store_true",
+                    help="dry run: do every job and compile, report errors and hints, save nothing")
+    ap.add_argument("--check-asset", action="append", default=[], metavar="ASSET",
+                    help="compile an existing asset (/Game/...) and list hints for its graphs, save nothing")
     ap.add_argument("jobs", nargs="*", help="job names (default: all)")
     args = ap.parse_args()
     if args.asset and not (args.export or args.render):
@@ -109,7 +139,7 @@ def run_outside():
     if not os.path.isfile(project):
         sys.exit("Project not found: " + project)
     all_jobs = cfg.get("jobs", {})
-    names = args.jobs or ([] if args.asset else list(all_jobs))
+    names = args.jobs or ([] if (args.asset or args.check_asset) else list(all_jobs))
     unknown = [n for n in names if n not in all_jobs]
     if unknown:
         sys.exit("Unknown job(s): " + ", ".join(unknown))
@@ -121,6 +151,8 @@ def run_outside():
         j = dict(all_jobs[n])
         j["name"] = n
         kind = j.get("kind", "graph")
+        if args.check:
+            j["dry_run"] = True
         if out_dir:
             if kind not in ("graph", "widget"):
                 continue
@@ -137,6 +169,9 @@ def run_outside():
                     if not os.path.isfile(op["add_file"]):
                         sys.exit("Job %s: add_file not found: %s" % (n, op["add_file"]))
         jobs.append(j)
+    for a in args.check_asset:
+        a = asset_from_arg(a)
+        jobs.append({"name": a.rsplit("/", 1)[1], "mode": "check", "asset": a})
     for a in args.asset:
         a = asset_from_arg(a)
         if args.render:
@@ -173,7 +208,7 @@ def run_headless(engine, project, jobs):
     fd, job_file = tempfile.mkstemp(prefix="kismo_", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(jobs, f)
-    env = dict(os.environ, KISMO_JOB=job_file)
+    env = dict(os.environ, KISMO_JOB=job_file, KISMO_DIR=os.path.dirname(os.path.abspath(__file__)))
     log_file = job_file[:-5] + ".log"
     try:
         if full:
@@ -248,53 +283,157 @@ def load_or_create(job):
     job["_existed"] = bool(bp)
     if bp or not job.get("create"):
         return bp
+    tools = ue.AssetToolsHelpers.get_asset_tools()
+    if job["create"].lower() == "material":
+        bp = tools.create_asset(name, folder, ue.Material, ue.MaterialFactoryNew())
+        log("%s created (material)" % name)
+        return bp
     parent = ue.load_class(None, job["create"])
     if not parent:
         log("ERROR parent class %s not found" % job["create"])
         return None
-    if job.get("kind") == "widget" or parent.get_name() == "UserWidget" or job["create"].endswith(".UserWidget"):
+    if job.get("skeleton"):
+        skeleton = find_asset(job["skeleton"].split(".")[0])
+        if not skeleton:
+            log("ERROR skeleton %s not found" % job["skeleton"])
+            return None
+        factory, cls = ue.AnimBlueprintFactory(), ue.AnimBlueprint
+        factory.set_editor_property("target_skeleton", skeleton)
+    elif job.get("kind") == "widget" or parent.get_name() == "UserWidget" or job["create"].endswith(".UserWidget"):
         factory, cls = ue.WidgetBlueprintFactory(), ue.WidgetBlueprint
     else:
         factory, cls = ue.BlueprintFactory(), ue.Blueprint
     factory.set_editor_property("parent_class", parent)
-    bp = ue.AssetToolsHelpers.get_asset_tools().create_asset(name, folder, cls, factory)
+    bp = tools.create_asset(name, folder, cls, factory)
     log("%s created (parent %s)" % (name, job["create"]))
     return bp
 
 
-def add_variables(bp, job):
-    K = ue.KismoLibrary
+def report(what, r):
+    """Log a Kismo 'ok: ...' / 'Error: ...' answer. Returns False for an error."""
+    r = str(r)
+    if r.startswith("Error"):
+        log("ERROR %s: %s" % (what, r[len("Error: "):]))
+        return False
+    log("  %s" % (r[len("ok: "):] if r.startswith("ok: ") else r))
+    return True
+
+
+def add_members(bp, job):
+    """Variables, event dispatchers, functions, components and class defaults, in that order (each step is safe to run
+    again). Returns False if one failed."""
+    K, ok = ue.KismoLibrary, True
+    is_bp = isinstance(bp, ue.Blueprint)
+    if not is_bp and any(job.get(k) for k in ("variables", "dispatchers", "functions", "components", "defaults")):
+        log("ERROR %s is not a Blueprint, so it has no variables, functions or components" % job["asset"])
+        return False
     for v in job.get("variables", []):
-        n = v["name"]
-        if "object" in v:
-            added = K.add_object_member_variable(bp, n, v["object"])
-        elif "struct" in v:
-            added = K.add_struct_member_variable(bp, n, v["struct"], bool(v.get("array")))
-        elif v.get("array"):
-            added = K.add_array_member_variable(bp, n, v["type"], v.get("sub", ""))
+        if any(k in v for k in ("object", "struct", "array", "sub")):
+            add_variable_old(bp, v)
         else:
-            added = K.add_member_variable(bp, n, v["type"], v.get("sub", ""))
-        log("  variable %s: %s" % (n, "added" if added else "kept (exists already, or unknown type)"))
+            # The default is set with the class defaults below, where values are checked.
+            ok &= report("variable %s" % v.get("name"), K.add_variable(bp, v["name"], v["type"], ""))
+    for d in job.get("dispatchers", []):
+        ok &= report("dispatcher %s" % d.get("name"), K.add_event_dispatcher(bp, d["name"], d.get("params", [])))
+    for f in job.get("functions", []):
+        ok &= report("function %s" % f.get("name"), K.add_function(bp, f["name"], f.get("inputs", []),
+                                                                    f.get("outputs", []), bool(f.get("pure"))))
+    for c in job.get("components", []):
+        if report("component %s" % c.get("name"), K.add_component(bp, c["name"], c["class"], c.get("parent") or "None")):
+            for prop, val in c.get("set", {}).items():
+                ok &= report("%s.%s" % (c["name"], prop), K.set_default(bp, c["name"], prop, json_text(val)))
+        else:
+            ok = False
+    defaults = dict((v["name"], v["default"]) for v in job.get("variables", []) if "default" in v and "type" in v
+                    and not any(k in v for k in ("object", "struct", "array", "sub")))
+    defaults.update(job.get("defaults", {}))
+    for prop, val in defaults.items():
+        ok &= report("default %s" % prop, K.set_default(bp, "None", prop, json_text(val)))
+    return ok
 
 
-def compile_and_save(bp, name, restore=False):
+def json_text(v):
+    """A JSON value as the editor writes it: true -> True, 3 -> 3."""
+    return ("True" if v else "False") if isinstance(v, bool) else str(v)
+
+
+def add_variable_old(bp, v):
+    """The v0.1 variable keys: type + sub, array, object, struct."""
+    K = ue.KismoLibrary
+    n = v["name"]
+    if "object" in v:
+        added = K.add_object_member_variable(bp, n, v["object"])
+    elif "struct" in v:
+        added = K.add_struct_member_variable(bp, n, v["struct"], bool(v.get("array")))
+    elif v.get("array"):
+        added = K.add_array_member_variable(bp, n, v["type"], v.get("sub", ""))
+    else:
+        added = K.add_member_variable(bp, n, v["type"], v.get("sub", ""))
+    log("  variable %s: %s" % (n, "added" if added else "kept (exists already, or unknown type)"))
+
+
+_LATER = None  # a list while a check-only run goes: assets are thrown away at its end, so later jobs can use them
+
+
+def discard(asset, name, existed):
+    """Throw the changes away: reload the saved version from disk, or remove an asset this run created."""
+    if _LATER is not None:
+        _LATER.append((asset, name, existed))
+        return
+    try:
+        if existed:
+            ue.EditorLoadingAndSavingUtils.reload_packages([asset.get_outermost()],
+                                                           ue.ReloadPackagesInteractionMode.ASSUME_POSITIVE)
+            log("  %s reloaded from disk: the saved version is unchanged" % name)
+        else:
+            ue.EditorAssetLibrary.delete_loaded_asset(asset)
+            log("  %s removed again (this run created it)" % name)
+    except Exception as e:
+        log("  %s could not be restored (%s); the editor holds the unsaved version" % (name, e))
+
+
+def compile_and_save(bp, name, existed=True, dry=False, graphs=()):
+    """Compile, print warnings and errors and hints for the given graphs, then save (0 errors), or throw the changes
+    away (errors, or a dry run)."""
     msgs = ue.KismoLibrary.compile_with_log(bp)
     errors = [m for m in msgs if m.startswith("Error")]
     for m in msgs:
         if not m.startswith("Note"):
             log(m)
-    if errors:
+    for g in graphs:
+        hint_graph(bp, name, g)
+    if dry:
+        log("check %s: %s, nothing saved" % (name, "%d errors" % len(errors) if errors else "compiles"))
+        if errors:
+            log("ERROR %s would not be saved (%d errors)" % (name, len(errors)))
+        discard(bp, name, existed)
+    elif errors:
         log("ERROR %s not saved (%d errors)" % (name, len(errors)))
-        if restore:
-            # Load the saved version back, so an open editor doesn't keep the broken one
-            try:
-                ue.EditorLoadingAndSavingUtils.reload_packages([bp.get_outermost()],
-                                                               ue.ReloadPackagesInteractionMode.ASSUME_POSITIVE)
-                log("  %s reloaded from disk: the saved version is unchanged" % name)
-            except Exception as e:
-                log("  %s could not be reloaded (%s); the editor holds the unsaved, broken version" % (name, e))
+        if existed:
+            discard(bp, name, existed)  # load the saved version back, so an open editor doesn't keep the broken one
     else:
         log("%s saved: %s" % (name, ue.EditorAssetLibrary.save_loaded_asset(bp, only_if_is_dirty=False)))
+
+
+def describe_module():
+    """kismo_describe (pure Python) from this script's folder."""
+    here = os.environ.get("KISMO_DIR") or os.path.dirname(os.path.abspath(globals().get("__file__", ".")))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import kismo_describe
+    return kismo_describe
+
+
+def hint_graph(asset, name, graph):
+    """Log the lint hints for one graph."""
+    try:
+        n, text = ue.KismoLibrary.export_graph_nodes(asset, graph)
+        if n <= 0:
+            return
+        for h in describe_module().lint(text):
+            log("Hint: %s/%s: %s" % (name, graph, h))
+    except Exception as e:
+        log("  (no hints for %s/%s: %s)" % (name, graph, e))
 
 
 def write_text(path, text):
@@ -420,7 +559,7 @@ def patch_graph(bp, j):
         return False
     mapping, ok = {}, True
     for i, op in enumerate(j.get("ops", [])):
-        what = next((k for k in ("add", "add_file", "link", "unlink", "remove", "set") if k in op), None)
+        what = next((k for k in ("add", "add_file", "link", "unlink", "remove", "set", "prop") if k in op), None)
         try:
             if what in ("add", "add_file"):
                 if what == "add_file":
@@ -453,9 +592,12 @@ def patch_graph(bp, j):
                 r = K.remove_graph_node(bp, graph, mapping.get(op["remove"], op["remove"]))
             elif what == "set":
                 a, pa = split_ref(op["set"][0], mapping)
-                r = K.set_pin_default(bp, graph, a, pa, str(op["set"][1]))
+                r = K.set_pin_default(bp, graph, a, pa, json_text(op["set"][1]))
+            elif what == "prop":
+                a, pa = split_ref(op["prop"][0], mapping)
+                r = K.set_node_property(bp, graph, a, pa, json_text(op["prop"][1]))
             else:
-                r = "Error: op %d has none of add, add_file, link, unlink, remove, set" % i
+                r = "Error: op %d has none of add, add_file, link, unlink, remove, set, prop" % i
         except (ValueError, IndexError, KeyError, TypeError) as e:
             r = "Error: op %d: %s" % (i, e)
         r = str(r)
@@ -513,8 +655,10 @@ def close_editors(bp):
 
 def run_jobs(jobs, sink=None):
     """Run a job list inside the editor. With sink (a list), messages go there instead of the log."""
-    global _SINK
+    global _SINK, _LATER
     _SINK = sink
+    # Check only: keep what each job made until the end, so a struct can use the enum of the job before it.
+    _LATER = [] if jobs and all(j.get("dry_run") for j in jobs) else None
     try:
         for j in jobs:
             try:
@@ -522,6 +666,14 @@ def run_jobs(jobs, sink=None):
             except Exception as e:  # one broken job must not stop the rest
                 log("ERROR %s: %s: %s" % (j.get("name", j.get("asset")), type(e).__name__, e))
     finally:
+        later, _LATER = _LATER or [], None
+        if later:
+            log("--- end of check: throwing the changes away")
+        first = {}
+        for asset, name, existed in later:  # an asset used by several jobs: its state before the first one counts
+            first.setdefault(asset.get_path_name(), (asset, name, existed))
+        for asset, name, existed in reversed(list(first.values())):  # users before what they use
+            discard(asset, name, existed)
         _SINK = None
     return sink
 
@@ -535,23 +687,34 @@ def run_job(j):
     if mode == "render":
         render_job(j)
         return
-    if mode in ("list_graphs", "compile"):
+    if mode in ("list_graphs", "compile", "check"):
         bp = find_asset(j["asset"])
         if not bp:
             log("ERROR %s not found" % j["asset"])
+        elif mode == "check":
+            name = j["asset"].rsplit("/", 1)[1]
+            log("--- check %s" % j["asset"])
+            msgs = K.compile_with_log(bp)
+            for m in msgs:
+                if not m.startswith("Note"):
+                    log(m)
+            for g in K.list_graphs(bp):
+                hint_graph(bp, name, str(g))
+            log("check %s: %d errors, nothing saved" % (name, len([m for m in msgs if is_error(m)])))
         elif mode == "list_graphs":
-            kind = "WidgetBlueprint" if isinstance(bp, ue.WidgetBlueprint) else "Blueprint"
-            log("%s: %s, parent %s" % (j["asset"], kind, parent_of(j["asset"])))
+            kind = type(bp).__name__
+            parent = "" if isinstance(bp, ue.Material) else ", parent %s" % parent_of(j["asset"])
+            log("%s: %s%s" % (j["asset"], kind, parent))
             for g in K.list_graphs(bp):
                 n, _ = K.export_graph_nodes(bp, g)
                 log("  graph %s: %d nodes" % (g, n))
-            if kind == "WidgetBlueprint":
+            if isinstance(bp, ue.WidgetBlueprint):
                 n, _ = K.export_widget_tree(bp)
                 log("  widget tree: %d widgets" % n)
         else:
             log("--- compile %s" % j["asset"])
             if j.get("save"):
-                compile_and_save(bp, j["asset"].rsplit("/", 1)[1])
+                compile_and_save(bp, j["asset"].rsplit("/", 1)[1], existed=True)
             else:
                 msgs = K.compile_with_log(bp)
                 for m in msgs:
@@ -561,27 +724,30 @@ def run_job(j):
         return
     kind = j.get("kind", "graph")
     name = j["asset"].rsplit("/", 1)[1]
-    log("--- %s (%s %s)" % (j["name"], name, kind))
+    dry = bool(j.get("dry_run"))
+    log("--- %s (%s %s%s)" % (j["name"], name, kind, ", check only" if dry else ""))
+    if kind in ("struct", "enum"):
+        make_type(j, dry)
+        return
     bp = load_or_create(j)
     if not bp:
         log("ERROR %s not found" % j["asset"])
         return
+    existed = j.get("_existed", True)
     close_editors(bp)
-    add_variables(bp, j)
+    if not add_members(bp, j):
+        log("ERROR %s not saved (a member step failed)" % name)
+        discard(bp, name, existed)
+        return
+    graphs = [j["graph"]] if j.get("graph") and kind in ("graph", "patch") else []
 
-    if kind == "variables":
-        pass  # only the variables above, then compile and save
+    if kind in ("variables", "members"):
+        pass  # only the member steps above, then compile and save
     elif kind == "patch":
         log("%s/%s: patch" % (name, j.get("graph")))
         if not patch_graph(bp, j):
             log("ERROR %s not saved (a patch step failed)" % name)
-            if j.get("_existed"):
-                try:
-                    ue.EditorLoadingAndSavingUtils.reload_packages([bp.get_outermost()],
-                                                                   ue.ReloadPackagesInteractionMode.ASSUME_POSITIVE)
-                    log("  %s reloaded from disk: the saved version is unchanged" % name)
-                except Exception as e:
-                    log("  %s could not be reloaded (%s)" % (name, e))
+            discard(bp, name, existed)
             return
     elif kind == "override":
         log("%s/%s: %s" % (name, j["graph"], K.add_override_forwarder(bp, j["graph"], j["text"])))
@@ -589,12 +755,14 @@ def run_job(j):
         with open(j["text"], encoding="utf-8") as f:
             text = f.read()
         want = len(re.findall(r"^Begin Object Class=", text, re.M))
-        # Empty and compile first. Otherwise the class still has the old functions, and the editor renames pasted
-        # custom events that share their names (MyEvent -> MyEvent_0), breaking everything that calls them.
-        first = K.replace_graph_nodes(bp, j["graph"], "")
-        K.compile_with_log(bp)
-        got, _, imported = K.replace_graph_nodes(bp, j["graph"], text)
-        removed = first[1]
+        removed = 0
+        if isinstance(bp, ue.Blueprint):
+            # Empty and compile first. Otherwise the class still has the old functions, and the editor renames pasted
+            # custom events that share their names (MyEvent -> MyEvent_0), breaking everything that calls them.
+            removed = K.replace_graph_nodes(bp, j["graph"], "")[1]
+            K.compile_with_log(bp)
+        got, removed2, imported = K.replace_graph_nodes(bp, j["graph"], text)
+        removed = removed or removed2
         if got < 0:
             log("ERROR %s has no graph %s (graphs: %s)" % (name, j["graph"], ", ".join(K.list_graphs(bp))))
             return
@@ -614,8 +782,31 @@ def run_job(j):
             log("ERROR no widgets imported")
     else:
         log("ERROR unknown kind %s" % kind)
+        discard(bp, name, existed)
         return
-    compile_and_save(bp, name, restore=j.get("_existed", False))
+    compile_and_save(bp, name, existed=existed, dry=dry, graphs=graphs)
+
+
+def make_type(j, dry):
+    """Kind struct or enum: create the asset or add the missing fields/entries, then save (or throw away)."""
+    K, path = ue.KismoLibrary, j["asset"]
+    name = path.rsplit("/", 1)[1]
+    existed = ue.EditorAssetLibrary.does_asset_exist(path)
+    if j["kind"] == "struct":
+        ok = report(name, K.create_struct(path, j.get("fields", [])))
+    else:
+        ok = report(name, K.create_enum(path, j.get("entries", [])))
+    asset = find_asset(path)
+    if not asset:
+        return
+    if dry or not ok:
+        if not ok:
+            log("ERROR %s not saved" % name)
+        else:
+            log("check %s: ok, nothing saved" % name)
+        discard(asset, name, existed)
+    else:
+        log("%s saved: %s" % (name, ue.EditorAssetLibrary.save_loaded_asset(asset, only_if_is_dirty=False)))
 
 
 def run_inside():

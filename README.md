@@ -6,8 +6,10 @@
 
 Kismo is a small editor plugin plus a Python driver that let a script do what you do by hand in the Blueprint
 editor: select all, copy, delete, paste, compile, read the errors and save. Your graphs live as text or as Python,
-and can be exported, outlined, diffed, patched, rendered to pictures and re-applied in seconds: headless with the
-editor closed, or live in the open editor. An MCP server gives AI agents the same tools directly.
+and can be exported, outlined, diffed, patched, checked, rendered to pictures and re-applied in seconds: headless
+with the editor closed, or live in the open editor. Blueprint graphs, widget trees, material graphs and Animation
+Blueprints all work, and a Blueprint can be built from zero: variables, functions, event dispatchers, components,
+structs and enums. An MCP server gives AI agents the same tools directly.
 
 It was born in a game-modding project where an AI coding agent writes the Blueprints. Instead of a human pasting
 text into the editor and reading the errors back, the agent runs one command and reads the compiler output itself.
@@ -34,36 +36,44 @@ Python (`unreal.KismoLibrary`).
 | Part | What it does |
 |---|---|
 | `Kismo/` | The editor plugin (C++, editor-only, no runtime code). |
-| `python/kismo_apply.py` | The driver. Starts `UnrealEditor-Cmd` headless and runs jobs from a JSON config: create the asset, add variables, replace or patch a graph, replace a widget tree, compile, print messages, save only with 0 errors. `--export` writes assets out as text, `--render` as pictures. |
-| `python/kismo_describe.py` | Turns copy/paste text into a short outline (about 20 times smaller), and diffs two versions node by node. Plain Python, no editor. |
-| `python/kismo_mcp.py` | An MCP server for AI agents (Claude Code, Codex, Cursor, ...): read, outline, diff, patch, apply, compile and look at Blueprints as tools, in the open editor or headless. |
+| `python/kismo_apply.py` | The driver. Starts `UnrealEditor-Cmd` headless and runs jobs from a JSON config: create the asset, add members, create structs and enums, replace or patch a graph, replace a widget tree, compile, print messages and hints, save only with 0 errors. `--check` does all of it without saving, `--export` writes assets out as text, `--render` as pictures. |
+| `python/kismo_describe.py` | Turns copy/paste text into a short outline (about 20 times smaller), diffs two versions node by node, and lints for typical traps (`--lint`). Plain Python, no editor. |
+| `python/kismo_mcp.py` | An MCP server for AI agents (Claude Code, Codex, Cursor, ...): read, outline, diff, patch, apply, check, compile and look at Blueprints and materials as tools, in the open editor or headless. |
 | `python/kismo_nodes.py` | Builds node text in Python: events, function calls, branches, variables, loops, Print String. |
 | `python/kismo_widgets.py` | Builds UMG widget-tree text in Python: text, borders, boxes, buttons, size boxes, slots, colors. |
-| `examples/hello/` | An actor Blueprint and a widget Blueprint with its graph, from Python to compiled assets. |
+| `examples/hello/` | An actor Blueprint and a widget Blueprint with its graph, from Python to compiled assets; an enum, a struct, a Blueprint built from members only, and a material. |
 
 ### Plugin functions (`unreal.KismoLibrary`)
 
+`asset` is a Blueprint (also Widget and Animation Blueprints) or a material; a material has one graph, `Material`.
+Functions that return a string start it with `ok:` or `Error:`.
+
 | Function | Like doing this by hand |
 |---|---|
-| `list_graphs(bp)` | Looking at the graph list in My Blueprint |
-| `export_graph_nodes(bp, graph)` | Ctrl+A, Ctrl+C in a graph. Returns `(count, text)` |
+| `list_graphs(asset)` | Looking at the graph list in My Blueprint |
+| `export_graph_nodes(asset, graph)` | Ctrl+A, Ctrl+C in a graph. Returns `(count, text)` |
 | `export_widget_tree(widget_bp)` | Selecting the root widget and Ctrl+C in the designer. Returns `(count, text)` |
-| `replace_graph_nodes(bp, graph, text)` | Ctrl+A, Del, Ctrl+V in a graph. Returns `(imported, removed, imported_names)` |
+| `replace_graph_nodes(asset, graph, text)` | Ctrl+A, Del, Ctrl+V in a graph. Returns `(imported, removed, imported_names)` |
 | `replace_widget_tree(widget_bp, text)` | Ctrl+A, Del, Ctrl+V in the widget designer |
 | `add_override_forwarder(bp, override, event)` | Overriding a parent function and forwarding it to a custom event |
-| `add_member_variable(bp, name, category, sub)` | The + next to Variables (`int`, `bool`, `string`, `name`, `text`, `real`/`double`...) |
-| `add_array_member_variable(bp, name, category, sub)` | The same, as an array |
-| `add_object_member_variable(bp, name, class_path)` | A variable of an object type, e.g. `/Script/Engine.Actor` |
-| `add_struct_member_variable(bp, name, struct_path, array)` | A variable of a struct type, e.g. `/Script/CoreUObject.Vector` |
-| `add_graph_nodes(bp, graph, text)` | Ctrl+V without deleting anything. Returns `(imported, names)` |
-| `list_graph_nodes(bp, graph)` | The node names of a graph |
-| `link_pins(bp, graph, a, pin_a, b, pin_b)` | Dragging a wire between two pins (with the editor's rules and conversions) |
-| `unlink_pins(bp, graph, a, pin_a, b, pin_b)` | Alt+click on a pin, or breaking one wire (`b` = None: all of the pin's wires) |
-| `remove_graph_node(bp, graph, node)` | Selecting a node and pressing Del |
-| `set_pin_default(bp, graph, node, pin, value)` | Typing a value into an input pin (checked like the editor's input boxes) |
+| `add_variable(bp, name, type, default)` | The + next to Variables, then typing a default. Type as text, see below |
+| `add_function(bp, name, inputs, outputs, pure)` | The + next to Functions, then adding inputs and outputs (`["Amount:int"]`) |
+| `add_event_dispatcher(bp, name, params)` | The + next to Event Dispatchers, with its parameters |
+| `add_component(bp, name, class, parent)` | Add in the Components panel, dropped onto a parent (own, inherited or native) |
+| `set_default(bp, component, property, value)` | Typing a value in the Details panel of the class defaults (`component` None) or of a component |
+| `create_struct(path, fields)` | Creating a Structure asset and adding its fields (`["Count:int"]`) |
+| `create_enum(path, entries)` | Creating an Enumeration asset and adding its entries |
+| `add_member_variable(bp, name, category, sub)` and `add_array_/object_/struct_member_variable` | Older variable functions of 0.1, still there |
+| `add_graph_nodes(asset, graph, text)` | Ctrl+V without deleting anything. Returns `(imported, names)` |
+| `list_graph_nodes(asset, graph)` | The node names of a graph |
+| `link_pins(asset, graph, a, pin_a, b, pin_b)` | Dragging a wire between two pins (with the editor's rules and conversions) |
+| `unlink_pins(asset, graph, a, pin_a, b, pin_b)` | Alt+click on a pin, or breaking one wire (`b` = None: all of the pin's wires) |
+| `remove_graph_node(asset, graph, node)` | Selecting a node and pressing Del |
+| `set_pin_default(asset, graph, node, pin, value)` | Typing a value into an input pin (checked like the editor's input boxes) |
+| `set_node_property(asset, graph, node, property, value)` | Typing a value in a node's Details panel (material nodes: their expression, e.g. `ParameterName`) |
 | `render_widget(widget_bp, png, w, h, background)` | Looking at the widget in game: renders it, Construct included, to a PNG |
-| `render_graph(bp, graph, png, max_size)` | A screenshot of the whole graph as the graph editor shows it |
-| `compile_with_log(bp)` | Compile, then read the Compiler Results tab |
+| `render_graph(asset, graph, png, max_size)` | A screenshot of the whole graph as the graph editor shows it |
+| `compile_with_log(asset)` | Compile (Blueprint or material), then read the Compiler Results tab |
 
 ## Install
 
@@ -117,7 +127,105 @@ The two jobs run in this order on purpose: the graph reads the widget `Title`, w
 compiled.
 
 The config format is documented at the top of `python/kismo_apply.py`. Job kinds are `graph`, `widget`,
-`patch`, `variables` and `override`. The exit code is 0 only when every job compiled and saved, so it works in scripts and CI.
+`patch`, `members`, `struct`, `enum` and `override`. The exit code is 0 only when every job compiled and saved, so it
+works in scripts and CI.
+
+## Building a Blueprint from zero
+
+A job can give a Blueprint everything that is not part of a graph: variables, functions with inputs and outputs,
+event dispatchers, components and their settings, and class defaults. Structs and enums are their own jobs. From
+`examples/hello/kismo.json`:
+
+```json
+"hello_mood": {"asset": "/Game/KismoExample/E_KismoMood", "kind": "enum", "entries": ["Calm", "Angry"]},
+"hello_loot": {"asset": "/Game/KismoExample/S_KismoLoot", "kind": "struct",
+               "fields": ["Item:name", "Amount:int", "Mood:enum:/Game/KismoExample/E_KismoMood"]},
+"hello_chest": {
+  "asset": "/Game/KismoExample/BP_KismoChest", "kind": "members", "create": "/Script/Engine.Actor",
+  "variables": [{"name": "Loot", "type": "struct:/Game/KismoExample/S_KismoLoot[]"},
+                {"name": "Mood", "type": "enum:/Game/KismoExample/E_KismoMood"},
+                {"name": "Speed", "type": "float", "default": 600}],
+  "functions": [{"name": "TakeLoot", "inputs": ["Who:object:Actor"], "outputs": ["Got:int"]}],
+  "dispatchers": [{"name": "OnLooted", "params": ["Who:object:Actor", "Amount:int"]}],
+  "components": [{"name": "Box", "class": "StaticMeshComponent", "set": {"StaticMesh": "/Engine/BasicShapes/Cube.Cube"}},
+                 {"name": "Lid", "class": "StaticMeshComponent", "parent": "Box",
+                  "set": {"StaticMesh": "/Engine/BasicShapes/Cube.Cube", "RelativeLocation.Z": 60}}],
+  "defaults": {"Mood": "Angry"}
+}
+```
+
+```
+--- hello_chest (BP_KismoChest members)
+BP_KismoChest created (parent /Script/Engine.Actor)
+variable Loot (Array of S Kismo Loot Structures)
+variable Mood (E_KismoMood Enum)
+variable Speed (Float (single-precision))
+event dispatcher OnLooted added, new parameters: Who (Actor Object Reference), Amount (Integer)
+function TakeLoot added, new parameters: Who (Actor Object Reference), Got (Integer)
+component Box (StaticMeshComponent) under DefaultSceneRoot
+StaticMesh = /Script/Engine.StaticMesh'/Engine/BasicShapes/Cube.Cube'
+component Lid (StaticMeshComponent) under Box
+StaticMesh = /Script/Engine.StaticMesh'/Engine/BasicShapes/Cube.Cube'
+RelativeLocation.Z = 60.000000
+Speed = 600.000000
+Mood = NewEnumerator1 (Angry)
+Status: 0 errors, 0 warnings
+BP_KismoChest saved: True
+```
+
+- **Types are text:** `bool`, `int`, `int64`, `byte`, `float`, `double`, `string`, `name`, `text`, `vector`,
+  `vector2d`, `rotator`, `transform`, `color`, `linearcolor`, or `object:`, `class:`, `softobject:`, `softclass:`,
+  `interface:`, `struct:`, `enum:` followed by a path or a short native name (`Actor`). `[]` makes an array.
+  Parameters and fields are `Name:type`.
+- **Every step can run again.** What exists stays (`Speed exists`), what is missing is added.
+- **Values are checked.** Numbers, bools and enum entries (by their display name) are checked before they are set;
+  `abc` for a float is an error, not a silent 0.
+- **The graph text follows.** A job with `graph` and `text` adds the members first and pastes the graph after, so
+  the graph can use them; a function's graph is replaced like any other.
+- Jobs run in order, so put enums before the structs that use them, and both before the Blueprints.
+
+## Materials and Animation Blueprints
+
+Material graphs and Animation Blueprint graphs (AnimGraph, state machines, states, transitions) use the same
+copy/paste text, so export, apply, patch, describe, check and render work on them too.
+
+```json
+"hello_material": {"asset": "/Game/KismoExample/M_KismoHello", "kind": "graph", "graph": "Material",
+                   "text": "hello_material.txt", "create": "Material"}
+```
+
+- A material has one graph, `Material`. Compiling it compiles its shaders and reports their errors, like
+  `(Node Add) Arithmetic between types float3 and float2 are undefined`; with errors nothing is saved.
+- Material node settings (a parameter's name, a constant's value) are properties of the node, not pins: patch them
+  with `{"prop": ["MaterialGraphNode_1.ParameterName", "Shine"]}`.
+- `"create": "/Script/Engine.AnimInstance"` plus `"skeleton": "/Game/.../MySkeleton"` creates an Animation
+  Blueprint.
+- Nodes the editor keeps (Material Output, Output Pose, a state machine's Entry, a state's or transition's result)
+  are not replaced: Kismo moves the pasted copy's links and position onto the kept node, as with function entries.
+
+## Check without saving
+
+`--check` runs every job as usual (create, members, paste, compile, hints) and then throws it all away: changed
+assets are reloaded from disk, new ones removed. Jobs in a check still see what the jobs before them made, so a
+whole chain of enum, struct and Blueprint can be checked at once. `--check-asset /Game/BP_Door` compiles an
+existing asset and lists hints without changing it.
+
+```
+python ../../python/kismo_apply.py --config kismo.json --check
+```
+
+Hints point at typical traps the compiler doesn't mention:
+
+```
+Hint: K2Node_CallFunction_4 (Call PrintString [KismetSystemLibrary]): exec input not wired, so it never runs
+Hint: K2Node_CallFunction_5 (Call Concat_StrStr [KismetStringLibrary]): result not used
+Hint: K2Node_CallFunction_0 (Call Concat_StrStr [KismetStringLibrary]): pure, so it runs again for each of the 3
+nodes that read it, and 2.9 KB of literal data is copied into the bytecode each time; store it in a local variable once
+```
+
+They cover loose exec inputs, unused results, pure nodes read by several nodes (the 40 MB trap from the gotchas
+below), pure nodes feeding a loop's array, dangling reroutes, stacked nodes, and material outputs with nothing
+connected. `python kismo_describe.py --lint graph.txt` runs the same checks on text, without an editor.
 
 ## Export: the way back
 
@@ -255,9 +363,12 @@ Rendering needs a real renderer, so headless it starts the full editor off scree
 | `kismo_diff` | What changed: old text against new text or the asset as it is now |
 | `kismo_export` | Graphs and widget trees as copy/paste text, inline or as files |
 | `kismo_render` | Pictures of widgets and graphs, returned as images the agent can look at |
-| `kismo_patch` | Change part of a graph (add, link, unlink, remove, set), with rollback on failure |
-| `kismo_apply` | Jobs like in `kismo.json` (create, variables, graph, widget, patch, override), with the text inline or as a file; compiles, reports, saves only with 0 errors |
-| `kismo_compile` | Compile one Blueprint and list every message, optionally save |
+| `kismo_patch` | Change part of a graph (add, link, unlink, remove, set, prop), with rollback on failure |
+| `kismo_apply` | Jobs like in `kismo.json` (create, members, struct, enum, graph, widget, patch, override), with the text inline or as a file; compiles, reports, saves only with 0 errors |
+| `kismo_check` | Compile assets and list hints without changing them, or lint graph text offline |
+| `kismo_compile` | Compile one Blueprint or material and list every message, optionally save |
+
+`kismo_apply` and `kismo_patch` take `check: true` for a dry run.
 
 Register it with your agent. For Claude Code, a `.mcp.json` in your project:
 
@@ -302,8 +413,10 @@ Without MCP, the same loop works with `kismo_apply.py` on the command line.
 - The MCP server is tested with the official MCP Python SDK client. Live mode uses the engine's own
   `remote_execution.py` and reaches editors on this PC only.
 - Replacing a graph replaces **all** of its nodes (a function keeps its entry node). To change only some, patch.
-- Export and apply work on graphs and widget trees. Variables, function signatures and components are not part of
-  the text; add variables with the `variables` list of a job.
+- Export works on graphs and widget trees. Members (variables, function signatures, dispatchers, components) are
+  not part of the text; a job adds them, but there is no export of them yet.
+- Materials: material graphs only, not material functions or material instances. Material previews (the swatches
+  on nodes) are not in rendered pictures.
 
 ## License
 
