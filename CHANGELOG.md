@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-08)
 
 - Outlines: `kismo_describe.py` turns graph and widget text into a short outline (about 20 times smaller: node
   names, exec flow, data sources, typed values; widget hierarchy with properties and slots) and diffs two versions
