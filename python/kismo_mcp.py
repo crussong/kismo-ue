@@ -33,7 +33,7 @@ sys.path.insert(0, HERE)
 import kismo_apply  # noqa: E402  (outside the editor this only defines functions)
 import kismo_describe  # noqa: E402
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 PROTOCOL = "2025-06-18"
 CFG = {"engine": None, "project": None, "mode": "auto"}
 
@@ -222,8 +222,8 @@ def tool_apply(args):
         kind = j.get("kind", "graph")
         job = {"name": j.get("name") or "%s:%s" % (j["asset"].rsplit("/", 1)[1], j.get("graph", kind)),
                "asset": kismo_apply.asset_from_arg(j["asset"]), "kind": kind}
-        for k in ("graph", "create", "skeleton", "variables", "dispatchers", "functions", "components", "defaults",
-                  "fields", "entries"):
+        for k in ("graph", "create", "skeleton", "interfaces", "variables", "dispatchers", "functions", "components",
+                  "defaults", "fields", "entries"):
             if j.get(k):
                 job[k] = j[k]
         if j.get("members_file"):
@@ -396,7 +396,8 @@ def tool_compile(args):
 
 TYPES = ("Types are text: bool, int, int64, byte, float, double, string, name, text, vector, vector2d, rotator, "
          "transform, color, linearcolor, or object:/class:/softobject:/softclass:/interface:/struct:/enum: plus a path "
-         "(/Script/Engine.Actor, /Game/BP_Door, /Game/Data/S_Item) or a short native name (Actor). [] makes an array.")
+         "(/Script/Engine.Actor, /Game/BP_Door, /Game/Data/S_Item) or a short native name (Actor). [] makes an array, "
+         "set<type> a set, map<key, value> a map (no nesting; set elements and map keys must be hashable, not text).")
 PARAMS = {"type": "array", "items": {"type": "string"}, "description": "\"Name:type\" entries. " + TYPES}
 VARIABLE = {
     "type": "object",
@@ -451,7 +452,7 @@ TOOLS = [
      "fn": tool_export},
     {"name": "kismo_apply",
      "description": "Write Blueprints, Animation Blueprints, materials, structs and enums. Each job can create the "
-                    "asset, add variables, event dispatchers, functions (inputs, outputs, pure), components (with "
+                    "asset, implement interfaces, add variables, event dispatchers, functions (inputs, outputs, pure), components (with "
                     "parents and property values) and class defaults, then replace one graph (kind graph: ALL its "
                     "nodes; nodes the editor never deletes, like a function entry, Output Pose or the material output, "
                     "stay and take their links from the text) or the whole widget tree (kind widget). Kind members "
@@ -472,11 +473,16 @@ TOOLS = [
              "text_file": {"type": "string", "description": "Instead of text: a file with the copy/paste text"},
              "create": {"type": "string", "description": "Create the asset if missing: a parent class (/Script/Engine.Actor, "
                                                          "/Script/UMG.UserWidget, /Script/Engine.AnimInstance with "
-                                                         "skeleton) or Material"},
+                                                         "skeleton), interface (a Blueprint Interface: give it "
+                                                         "functions) or Material"},
+             "interfaces": {"type": "array", "items": {"type": "string"},
+                            "description": "Interfaces to implement: /Game/BPI_Usable or /Script/Module.Name. Functions "
+                                           "with outputs get graphs (write them with kind graph, graph = the function "
+                                           "name); the others are events for the EventGraph."},
              "skeleton": {"type": "string", "description": "For a new Animation Blueprint: the skeleton asset path"},
              "members_file": {"type": "string", "description": "An <Asset>.members.json from kismo_export: its parent, "
-                                                               "variables, functions, dispatchers, components and "
-                                                               "defaults (keys given in the job win)"},
+                                                               "interfaces, variables, functions, dispatchers, components "
+                                                               "and defaults (keys given in the job win)"},
              "members": {"type": "object", "description": "The same as members_file, inline"},
              "variables": {"type": "array", "items": VARIABLE},
              "functions": {"type": "array", "items": {"type": "object", "properties": {

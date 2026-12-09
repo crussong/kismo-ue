@@ -1142,7 +1142,7 @@ static T* KismoTypeObject(const FString& Spec)
 }
 
 /** "int", "string[]", "object:/Script/Engine.Actor", "struct:/Game/S_Item", "enum:ECollisionChannel", ... */
-static bool KismoParseType(const FString& InSpec, FEdGraphPinType& Out, FString& OutError)
+static bool KismoParseSingleType(const FString& InSpec, FEdGraphPinType& Out, FString& OutError)
 {
 	Out = FEdGraphPinType();
 	FString Spec = InSpec.TrimStartAndEnd();
@@ -1195,7 +1195,7 @@ static bool KismoParseType(const FString& InSpec, FEdGraphPinType& Out, FString&
 			Out.PinSubCategoryObject = Struct;
 			return true;
 		}
-		OutError = FString::Printf(TEXT("unknown type %s (bool, int, int64, byte, float, double, string, name, text, vector, vector2d, rotator, transform, color, linearcolor, or object:/class:/softobject:/softclass:/interface:/struct:/enum: with a path)"), *InSpec);
+		OutError = FString::Printf(TEXT("unknown type %s (bool, int, int64, byte, float, double, string, name, text, vector, vector2d, rotator, transform, color, linearcolor, or object:/class:/softobject:/softclass:/interface:/struct:/enum: with a path; containers: type[], set<type>, map<key, value>)"), *InSpec);
 		return false;
 	}
 	if (Kind == TEXT("struct"))
@@ -1243,6 +1243,62 @@ static bool KismoParseType(const FString& InSpec, FEdGraphPinType& Out, FString&
 	}
 	Out.PinCategory = *Category;
 	Out.PinSubCategoryObject = Class;
+	return true;
+}
+
+/** A type with containers: "int[]", "set<name>", "map<name, struct:/Game/S_Item>" (no nesting, like Blueprints). */
+static bool KismoParseType(const FString& InSpec, FEdGraphPinType& Out, FString& OutError)
+{
+	const FString Spec = InSpec.TrimStartAndEnd();
+	const FString Lower = Spec.ToLower();
+	const bool bSet = Lower.StartsWith(TEXT("set<"));
+	const bool bMap = Lower.StartsWith(TEXT("map<"));
+	if (!bSet && !bMap)
+	{
+		return KismoParseSingleType(Spec, Out, OutError);
+	}
+	if (!Spec.EndsWith(TEXT(">")))
+	{
+		OutError = FString::Printf(TEXT("%s: a %s type ends with >"), *Spec, bSet ? TEXT("set") : TEXT("map"));
+		return false;
+	}
+	const FString Inner = Spec.Mid(4, Spec.Len() - 5).TrimStartAndEnd();
+	if (Inner.Contains(TEXT("<")) || Inner.Contains(TEXT("[]")))
+	{
+		OutError = FString::Printf(TEXT("%s: Blueprints don't nest containers (no set, map or array inside a set or map)"), *Spec);
+		return false;
+	}
+	FString KeySpec = Inner, ValueSpec;
+	if (bMap && !Inner.Split(TEXT(","), &KeySpec, &ValueSpec))
+	{
+		OutError = FString::Printf(TEXT("%s: a map is map<key, value>"), *Spec);
+		return false;
+	}
+	if (bSet && Inner.Contains(TEXT(",")))
+	{
+		OutError = FString::Printf(TEXT("%s: a set has one type, set<type>"), *Spec);
+		return false;
+	}
+	if (!KismoParseSingleType(KeySpec, Out, OutError))
+	{
+		return false;
+	}
+	if (!FBlueprintEditorUtils::HasGetTypeHash(Out))
+	{
+		OutError = FString::Printf(TEXT("%s: %s can't be a %s (the editor needs a hashable type: not text, bool arrays or structs without a hash)"),
+			*Spec, *KeySpec.TrimStartAndEnd(), bSet ? TEXT("set element") : TEXT("map key"));
+		return false;
+	}
+	Out.ContainerType = bSet ? EPinContainerType::Set : EPinContainerType::Map;
+	if (bMap)
+	{
+		FEdGraphPinType Value;
+		if (!KismoParseSingleType(ValueSpec, Value, OutError))
+		{
+			return false;
+		}
+		Out.PinValueType = FEdGraphTerminalType::FromPinType(Value);
+	}
 	return true;
 }
 
@@ -1449,6 +1505,59 @@ FString UKismoLibrary::SetVariableOptions(UBlueprint* Blueprint, FName Name, con
 	}
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
 	return FString::Printf(TEXT("ok: %s %s"), *Name.ToString(), *FString::Join(Done, TEXT(", ")));
+}
+
+FString UKismoLibrary::ImplementInterface(UBlueprint* Blueprint, const FString& Interface)
+{
+	if (!Blueprint)
+	{
+		return TEXT("Error: no Blueprint");
+	}
+	if (Blueprint->BlueprintType == BPTYPE_Interface || Blueprint->BlueprintType == BPTYPE_MacroLibrary ||
+		Blueprint->BlueprintType == BPTYPE_FunctionLibrary)
+	{
+		return TEXT("Error: only Blueprint classes implement interfaces (this is an interface, macro or function library)");
+	}
+	UClass* Class = KismoClass(Interface);
+	if (!Class)
+	{
+		return FString::Printf(TEXT("Error: interface %s not found"), *Interface);
+	}
+	if (!Class->HasAnyClassFlags(CLASS_Interface) || Class == UInterface::StaticClass())
+	{
+		return FString::Printf(TEXT("Error: %s is not an interface"), *Class->GetPathName());
+	}
+	for (const FBPInterfaceDescription& Have : Blueprint->ImplementedInterfaces)
+	{
+		if (Have.Interface == Class)
+		{
+			return FString::Printf(TEXT("ok: %s implemented already"), *Class->GetName());
+		}
+	}
+	if (Blueprint->ParentClass && Blueprint->ParentClass->ImplementsInterface(Class))
+	{
+		return FString::Printf(TEXT("ok: %s comes from the parent class %s"), *Class->GetName(), *Blueprint->ParentClass->GetName());
+	}
+	if (!FBlueprintEditorUtils::ImplementNewInterface(Blueprint, Class->GetClassPathName()))
+	{
+		return FString::Printf(TEXT("Error: %s could not be implemented (a function or variable with one of its function names?)"), *Class->GetName());
+	}
+	TArray<FString> Graphs;
+	for (const FBPInterfaceDescription& Have : Blueprint->ImplementedInterfaces)
+	{
+		if (Have.Interface == Class)
+		{
+			for (UEdGraph* Graph : Have.Graphs)
+			{
+				if (Graph)
+				{
+					Graphs.Add(Graph->GetName());
+				}
+			}
+		}
+	}
+	return FString::Printf(TEXT("ok: interface %s%s"), *Class->GetName(),
+		Graphs.Num() ? *(TEXT(", function graphs ") + FString::Join(Graphs, TEXT(", "))) : TEXT(" (events only)"));
 }
 
 /** Adds the missing user pins ("Name:type") to an entry or result node. */
@@ -1905,7 +2014,26 @@ FString UKismoLibrary::SetDefault(UBlueprint* Blueprint, FName Component, const 
 }
 
 /** The type as KismoParseType reads it back: "int", "struct:/Game/S_Item.S_Item[]", ... */
+static FString KismoSingleTypeSpec(const FEdGraphPinType& Type);
+
 static FString KismoTypeSpec(const FEdGraphPinType& Type)
+{
+	if (Type.ContainerType == EPinContainerType::Set || Type.ContainerType == EPinContainerType::Map)
+	{
+		FEdGraphPinType Key = Type;
+		Key.ContainerType = EPinContainerType::None;
+		Key.PinValueType = FEdGraphTerminalType();
+		if (Type.ContainerType == EPinContainerType::Set)
+		{
+			return TEXT("set<") + KismoSingleTypeSpec(Key) + TEXT(">");
+		}
+		return TEXT("map<") + KismoSingleTypeSpec(Key) + TEXT(", ") +
+			KismoSingleTypeSpec(FEdGraphPinType::GetPinTypeForTerminalType(Type.PinValueType)) + TEXT(">");
+	}
+	return KismoSingleTypeSpec(Type);
+}
+
+static FString KismoSingleTypeSpec(const FEdGraphPinType& Type)
 {
 	const FName C = Type.PinCategory;
 	const UObject* Sub = Type.PinSubCategoryObject.Get();
@@ -1943,8 +2071,6 @@ static FString KismoTypeSpec(const FEdGraphPinType& Type)
 		Spec = Kind ? *Kind + TEXT(":") + (Sub ? Sub->GetPathName() : FString(TEXT("?"))) : TEXT("unsupported:") + C.ToString();
 	}
 	if (Type.ContainerType == EPinContainerType::Array) { Spec += TEXT("[]"); }
-	else if (Type.ContainerType == EPinContainerType::Set) { Spec = TEXT("unsupported:set of ") + Spec; }
-	else if (Type.ContainerType == EPinContainerType::Map) { Spec = TEXT("unsupported:map of ") + Spec; }
 	return Spec;
 }
 
@@ -2009,9 +2135,25 @@ FString UKismoLibrary::ExportMembers(UBlueprint* Blueprint)
 	UClass* Super = Class ? Class->GetSuperClass() : nullptr;
 	TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
 	Root->SetStringField(TEXT("asset"), Blueprint->GetOutermost()->GetName());
-	if (Blueprint->ParentClass)
+	if (Blueprint->BlueprintType == BPTYPE_Interface)
+	{
+		Root->SetStringField(TEXT("create"), TEXT("interface"));
+	}
+	else if (Blueprint->ParentClass)
 	{
 		Root->SetStringField(TEXT("create"), Blueprint->ParentClass->GetPathName());
+	}
+	TArray<TSharedPtr<FJsonValue>> Interfaces;
+	for (const FBPInterfaceDescription& Have : Blueprint->ImplementedInterfaces)
+	{
+		if (Have.Interface)
+		{
+			Interfaces.Add(MakeShared<FJsonValueString>(Have.Interface->GetPathName()));
+		}
+	}
+	if (Interfaces.Num())
+	{
+		Root->SetArrayField(TEXT("interfaces"), Interfaces);
 	}
 	if (UAnimBlueprint* Anim = Cast<UAnimBlueprint>(Blueprint))
 	{

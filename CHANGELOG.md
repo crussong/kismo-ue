@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.0 (2026-12-09)
+
+- Sets and maps: `set<name>`, `map<name, struct:/Game/S_Item>` for variables, function and dispatcher parameters and
+  struct fields, exported the same way. Non-hashable set elements and map keys (text) and nested containers are
+  refused with a clear message, like the editor would.
+- Interfaces: `"interfaces": [...]` implements Blueprint Interfaces and native ones (their function graphs appear,
+  their events go in the EventGraph), `"create": "interface"` makes a Blueprint Interface with `functions`, and
+  `.members.json` exports both, so a Blueprint with its interfaces rebuilds elsewhere. New UFUNCTION
+  `implement_interface`.
+- Tested on 5.3, 5.7 and 5.8: interface + sets + maps built, exported, rebuilt in another folder (members and every
+  graph identical), an interface event pasted and wired, wrong types refused.
+
 ## 0.8.0 (2026-12-09)
 
 - Variable options, like a variable's Details panel: `category`, `tooltip`, `instance_editable`, `read_only`,

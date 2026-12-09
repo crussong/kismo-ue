@@ -58,12 +58,16 @@ Config (JSON, paths relative to the config file):
           "graph": "EventGraph",                             # graph name (kind graph), or the parent function (override)
           "text": "hello_graph.txt",                         # paste text (graph, widget), or the custom event (override)
           "create": "/Script/Engine.Actor",                  # optional: create the asset with this parent class if missing
+                                                             # ("interface" makes a Blueprint Interface, "Material" a material)
+          "interfaces": ["/Game/BPI_Usable"],                # optional: interfaces to implement, before everything else
           "variables": [                                     # optional: member variables added before the paste
             {"name": "bSaidHello", "type": "bool"},
             {"name": "Speed", "type": "float", "default": 600},
             {"name": "Names", "type": "string[]"},
             {"name": "Target", "type": "object:/Script/Engine.Actor"},
             {"name": "Items", "type": "struct:/Game/Data/S_Item[]"},
+            {"name": "Tags", "type": "set<name>"},
+            {"name": "Stock", "type": "map<name, int>"},
             {"name": "Health", "type": "float", "default": 100,  # details-panel options, all optional:
              "category": "Stats", "tooltip": "Hit points", "instance_editable": true, "read_only": false,
              "expose_on_spawn": true, "private": false,
@@ -270,7 +274,7 @@ def run_outside():
 # Keys of a variable that describe the variable itself; every other key is a details-panel option (category, tooltip,
 # instance_editable, read_only, expose_on_spawn, private, replication, rep_notify, replication_condition)
 VARIABLE_KEYS = ("name", "type", "default", "object", "struct", "array", "sub")
-MEMBER_KEYS = ("create", "skeleton", "variables", "dispatchers", "functions", "components", "defaults")
+MEMBER_KEYS = ("create", "skeleton", "interfaces", "variables", "dispatchers", "functions", "components", "defaults")
 
 
 def merge_members(job, path):
@@ -385,6 +389,10 @@ def load_or_create(job):
     if bp or not job.get("create"):
         return bp
     tools = ue.AssetToolsHelpers.get_asset_tools()
+    if job["create"].lower() == "interface":
+        bp = tools.create_asset(name, folder, ue.Blueprint, ue.BlueprintInterfaceFactory())
+        log("%s created (Blueprint Interface)" % name)
+        return bp
     if job["create"].lower() == "material":
         bp = tools.create_asset(name, folder, ue.Material, ue.MaterialFactoryNew())
         log("%s created (material)" % name)
@@ -421,13 +429,16 @@ def report(what, r):
 
 
 def add_members(bp, job):
-    """Variables, event dispatchers, functions, components and class defaults, in that order (each step is safe to run
+    """Interfaces, variables, event dispatchers, functions, components and class defaults, in that order (each step is safe to run
     again). Returns False if one failed."""
     K, ok = ue.KismoLibrary, True
     is_bp = isinstance(bp, ue.Blueprint)
-    if not is_bp and any(job.get(k) for k in ("variables", "dispatchers", "functions", "components", "defaults")):
+    if not is_bp and any(job.get(k) for k in ("interfaces", "variables", "dispatchers", "functions", "components",
+                                               "defaults")):
         log("ERROR %s is not a Blueprint, so it has no variables, functions or components" % job["asset"])
         return False
+    for i in job.get("interfaces", []):
+        ok &= report("interface %s" % i, K.implement_interface(bp, i))
     for v in job.get("variables", []):
         if any(k in v for k in ("object", "struct", "array", "sub")):
             add_variable_old(bp, v)
@@ -580,7 +591,7 @@ def export_job(j):
             out = os.path.join(j["out_dir"], "%s.members.json" % name)
             write_text(out, json.dumps(data, indent=2) + "\n")
             log("%s/members: %s -> %s" % (name, ", ".join("%d %s" % (len(data.get(k) or []), k) for k in
-                                                         ("variables", "functions", "dispatchers", "components", "defaults")), out))
+                                                         ("interfaces", "variables", "functions", "dispatchers", "components", "defaults")), out))
     for g in K.list_graphs(bp):
         n, text = K.export_graph_nodes(bp, g)
         if n > 0:

@@ -62,6 +62,7 @@ Functions that return a string start it with `ok:` or `Error:`.
 | `replace_widget_tree(widget_bp, text)` | Ctrl+A, Del, Ctrl+V in the widget designer |
 | `add_override_forwarder(bp, override, event)` | Overriding a parent function and forwarding it to a custom event |
 | `add_variable(bp, name, type, default)` | The + next to Variables, then typing a default. Type as text, see below |
+| `implement_interface(bp, interface)` | Class Settings > Implemented Interfaces > Add |
 | `set_variable_options(bp, name, options_json)` | Ticking a variable's boxes in the Details panel: category, tooltip, flags, replication |
 | `add_function(bp, name, inputs, outputs, pure)` | The + next to Functions, then adding inputs and outputs (`["Amount:int"]`) |
 | `add_event_dispatcher(bp, name, params)` | The + next to Event Dispatchers, with its parameters |
@@ -106,7 +107,7 @@ Change nothing besides what these steps say. Paths below use forward slashes; th
    ```
    (Without it: the zip under "Assets" on `https://github.com/crussong/kismo-ue/releases/latest`.) Unzip it there
    (your user folder + `/Kismo`). It contains one folder, `Kismo-<version>`, with the plugin (`Kismo/`) and the tools
-   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-0.8.0`.
+   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-0.9.0`.
 2. **Plugin:** copy `<kismo>/Kismo` to `<project>/Plugins/Kismo` (create `Plugins` if needed).
 3. **Enable three plugins** in the `.uproject` (JSON): `Kismo`, `PythonScriptPlugin`, `EditorScriptingUtilities`.
    If there is no `"Plugins"` list, add one. For each name: if an entry exists, set `"Enabled": true`; otherwise add
@@ -203,12 +204,17 @@ event dispatchers, components and their settings, and class defaults. Structs an
 "hello_mood": {"asset": "/Game/KismoExample/E_KismoMood", "kind": "enum", "entries": ["Calm", "Angry"]},
 "hello_loot": {"asset": "/Game/KismoExample/S_KismoLoot", "kind": "struct",
                "fields": ["Item:name", "Amount:int", "Mood:enum:/Game/KismoExample/E_KismoMood"]},
+"hello_usable": {"asset": "/Game/KismoExample/BPI_KismoUsable", "kind": "members", "create": "interface",
+                 "functions": [{"name": "Use", "inputs": ["ByWho:object:Actor"]},
+                               {"name": "CanUse", "inputs": ["ByWho:object:Actor"], "outputs": ["Ok:bool"]}]},
 "hello_chest": {
   "asset": "/Game/KismoExample/BP_KismoChest", "kind": "members", "create": "/Script/Engine.Actor",
+  "interfaces": ["/Game/KismoExample/BPI_KismoUsable"],
   "variables": [{"name": "Loot", "type": "struct:/Game/KismoExample/S_KismoLoot[]"},
                 {"name": "Mood", "type": "enum:/Game/KismoExample/E_KismoMood"},
                 {"name": "Speed", "type": "float", "default": 600,
-                 "category": "Chest", "tooltip": "How fast the lid opens", "instance_editable": true}],
+                 "category": "Chest", "tooltip": "How fast the lid opens", "instance_editable": true},
+                {"name": "Prices", "type": "map<name, int>", "default": "((\"Gold\",5),(\"Wood\",1))"}],
   "functions": [{"name": "TakeLoot", "inputs": ["Who:object:Actor"], "outputs": ["Got:int"]}],
   "dispatchers": [{"name": "OnLooted", "params": ["Who:object:Actor", "Amount:int"]}],
   "components": [{"name": "Box", "class": "StaticMeshComponent", "set": {"StaticMesh": "/Engine/BasicShapes/Cube.Cube"}},
@@ -257,8 +263,19 @@ BP_KismoChest saved: True
 
 - **Types are text:** `bool`, `int`, `int64`, `byte`, `float`, `double`, `string`, `name`, `text`, `vector`,
   `vector2d`, `rotator`, `transform`, `color`, `linearcolor`, or `object:`, `class:`, `softobject:`, `softclass:`,
-  `interface:`, `struct:`, `enum:` followed by a path or a short native name (`Actor`). `[]` makes an array.
-  Parameters and fields are `Name:type`.
+  `interface:`, `struct:`, `enum:` followed by a path or a short native name (`Actor`). `[]` makes an array,
+  `set<name>` a set and `map<name, int>` a map; set elements and map keys must be hashable (not `text`), and
+  Blueprints don't nest containers. Parameters and fields are `Name:type`, e.g. `Prices:map<name, float>`.
+- **Interfaces:** `"create": "interface"` makes a Blueprint Interface; give it `functions`. `"interfaces"` lists what a
+  Blueprint implements (a Blueprint Interface path or a native one like `/Script/Engine.Interface_AssetUserData`).
+  Interface functions with outputs get their own graph (write it with `"graph": "CanUse"`); the others are events
+  for the EventGraph, pasted like any event node:
+  ```
+  Begin Object Class=/Script/BlueprintGraph.K2Node_Event Name="K2Node_Event_Use"
+     EventReference=(MemberParent="/Script/CoreUObject.Class'/Game/KismoExample/BPI_KismoUsable.BPI_KismoUsable_C'",MemberName="Use")
+     bOverrideFunction=True
+  End Object
+  ```
 - **Every step can run again.** What exists stays (`Speed exists`), what is missing is added.
 - **Values are checked.** Numbers, bools and enum entries (by their display name) are checked before they are set;
   `abc` for a float is an error, not a silent 0.
@@ -330,8 +347,8 @@ identical in every node, property, pin value and link.
 
 ### Members
 
-The `.members.json` has the shape of a job: the parent class (`create`), variables with their types, defaults and
-details-panel options,
+The `.members.json` has the shape of a job: the parent class (`create`, or `interface` for a Blueprint Interface),
+the implemented `interfaces`, variables with their types, defaults and details-panel options,
 functions with inputs and outputs, event dispatchers, components with their parents and the settings that differ
 from the component's class, settings of the parent's native components (a Character's mesh offset, say), and class
 defaults that differ from the parent.
@@ -544,9 +561,8 @@ Without MCP, the same loop works with `kismo_apply.py` on the command line.
 - The MCP server is tested with the official MCP Python SDK client. Live mode uses the engine's own
   `remote_execution.py` and reaches editors on this PC only.
 - Replacing a graph replaces **all** of its nodes (a function keeps its entry node). To change only some, patch.
-- Members: variables (with their details-panel options), functions, dispatchers, components and defaults. Not yet:
-  set and map types, interfaces a Blueprint implements, and settings of components inherited from a parent
-  Blueprint.
+- Members: interfaces, variables (with their details-panel options; arrays, sets and maps), functions, dispatchers,
+  components and defaults. Not yet: settings of components inherited from a parent Blueprint.
 - Materials: material graphs only, not material functions or material instances.
 - The material output's inputs take links, not typed-in values: `set` on them is refused by the material editor
   (connect a constant instead).

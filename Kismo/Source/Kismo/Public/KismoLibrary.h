@@ -74,7 +74,8 @@ public:
 	// ---- name, text, vector, vector2d, rotator, transform, color, linearcolor, or object:<class>, class:<class>,
 	// ---- softobject:<class>, softclass:<class>, interface:<class>, struct:<struct>, enum:<enum> with a path such as
 	// ---- /Script/Engine.Actor, /Game/BP_Door (a Blueprint) or a short native name (Actor, StaticMeshComponent).
-	// ---- A [] suffix makes an array. Parameters are "Name:type". Every Add... is safe to run twice: what exists stays.
+	// ---- A [] suffix makes an array; set<type> and map<key, value> make sets and maps (no nesting). Parameters are
+	// ---- "Name:type". Every Add... is safe to run twice: what exists stays.
 
 	/** Adds a member variable of any type (see above) with an optional default value as the editor writes it
 	 *  (e.g. 3, true, (X=1,Y=2,Z=3)). Returns "ok: ..." or "Error: ...". */
@@ -88,6 +89,12 @@ public:
 	 *  they are. Returns "ok: ..." or "Error: ...". */
 	UFUNCTION(BlueprintCallable, Category = "Kismo")
 	static FString SetVariableOptions(UBlueprint* Blueprint, FName Name, const FString& OptionsJson);
+
+	/** Implements an interface (like Class Settings > Implemented Interfaces > Add): a Blueprint Interface path
+	 *  (/Game/BPI_Usable) or a native one (/Script/Module.Name). Its functions with outputs get their graphs; the others
+	 *  are events for the EventGraph. Safe to run twice. Returns "ok: ..." or "Error: ...". */
+	UFUNCTION(BlueprintCallable, Category = "Kismo")
+	static FString ImplementInterface(UBlueprint* Blueprint, const FString& Interface);
 
 	/** Adds a function graph (like + Function) with input and output parameters ("Name:type"), pure if bPure.
 	 *  For an existing function only the missing parameters are added. Returns "ok: ..." or "Error: ...". */

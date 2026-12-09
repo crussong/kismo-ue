@@ -81,10 +81,35 @@
         "Mood:enum:/Game/KismoExample/E_KismoMood"
       ]
     },
+    "hello_usable": {
+      "asset": "/Game/KismoExample/BPI_KismoUsable",
+      "kind": "members",
+      "create": "interface",
+      "functions": [
+        {
+          "name": "Use",
+          "inputs": [
+            "ByWho:object:Actor"
+          ]
+        },
+        {
+          "name": "CanUse",
+          "inputs": [
+            "ByWho:object:Actor"
+          ],
+          "outputs": [
+            "Ok:bool"
+          ]
+        }
+      ]
+    },
     "hello_chest": {
       "asset": "/Game/KismoExample/BP_KismoChest",
       "kind": "members",
       "create": "/Script/Engine.Actor",
+      "interfaces": [
+        "/Game/KismoExample/BPI_KismoUsable"
+      ],
       "variables": [
         {
           "name": "Loot",
@@ -101,6 +126,11 @@
           "category": "Chest",
           "tooltip": "How fast the lid opens",
           "instance_editable": true
+        },
+        {
+          "name": "Prices",
+          "type": "map<name, int>",
+          "default": "((\"Gold\",5),(\"Wood\",1))"
         }
       ],
       "functions": [
