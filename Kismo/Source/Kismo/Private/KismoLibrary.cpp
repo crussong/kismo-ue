@@ -1,4 +1,13 @@
 #include "KismoLibrary.h"
+#include "Runtime/Launch/Resources/Version.h"
+
+// Engine differences, checked on 5.3 and 5.8 (versions in between: the newer API is a guess until built there)
+#define KISMO_UE58 (ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8))
+#if KISMO_UE58
+#define KISMO_MATERIAL_TARGET GMaxRHIShaderPlatform   // material resources are per shader platform
+#else
+#define KISMO_MATERIAL_TARGET GMaxRHIFeatureLevel
+#endif
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
@@ -30,6 +39,8 @@
 #include "Misc/Paths.h"
 #include "Misc/PackageName.h"
 #include "RenderingThread.h"
+#include "AssetCompilingManager.h"
+#include "ContentStreaming.h"
 #include "Slate/WidgetRenderer.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Materials/Material.h"
@@ -39,13 +50,20 @@
 #include "MaterialGraph/MaterialGraph.h"
 #include "MaterialGraph/MaterialGraphNode.h"
 #include "MaterialGraph/MaterialGraphNode_Comment.h"
+#include "MaterialGraph/MaterialGraphNode_Root.h"
+#include "Materials/MaterialAttributeDefinitionMap.h"
+#include "Internationalization/Text.h"
 #include "MaterialGraph/MaterialGraphSchema.h"
 #include "MaterialShared.h"
 #include "RHIGlobals.h"
 #include "Engine/SimpleConstructionScript.h"
 #include "Engine/SCS_Node.h"
 #include "Engine/BlueprintGeneratedClass.h"
+#if __has_include("StructUtils/UserDefinedStruct.h")
+#include "StructUtils/UserDefinedStruct.h"  // UE 5.5+
+#else
 #include "Engine/UserDefinedStruct.h"
+#endif
 #include "Engine/UserDefinedEnum.h"
 #include "Kismet2/StructureEditorUtils.h"
 #include "Kismet2/EnumEditorUtils.h"
@@ -377,6 +395,58 @@ static TArray<FKismoTextBlock> KismoParseBlocks(const FString& Text)
 	return Blocks;
 }
 
+/** The English name of a material output pin, for an editor that shows them translated (bTranslated: some pin's text
+    differs from its source): the text's source where it has one, else (a name built at runtime in the editor's
+    language) the attribute's name, e.g. "SubsurfaceColor". */
+static FString KismoMaterialInputEnglish(const FMaterialInputInfo& Input, bool bTranslated)
+{
+	const FString Shown = Input.GetName().ToString();
+	if (!bTranslated)
+	{
+		return Shown;
+	}
+	const FString* Source = FTextInspector::GetSourceString(Input.GetName());
+	if (Source && *Source != Shown)
+	{
+		return *Source;
+	}
+	const FString& Attribute = FMaterialAttributeDefinitionMap::GetAttributeName(Input.GetProperty());
+	// Still English when it is the attribute's name with spaces, possibly with a note ("Refraction (Disabled)")
+	return Shown.Replace(TEXT(" "), TEXT("")).StartsWith(Attribute, ESearchCase::IgnoreCase) ? Shown : Attribute;
+}
+
+/** A pin by name. The material output's pins are named in the editor's language ("Basisfarbe" in a German editor):
+    there the English name ("Base Color") works too. */
+static UEdGraphPin* KismoFindPinByName(UEdGraphNode* Node, const FString& Name, EEdGraphPinDirection Direction = EGPD_MAX)
+{
+	if (!Node)
+	{
+		return nullptr;
+	}
+	if (UEdGraphPin* Pin = Node->FindPin(FName(*Name), Direction))
+	{
+		return Pin;
+	}
+	if (UMaterialGraphNode_Root* Root = Cast<UMaterialGraphNode_Root>(Node))
+	{
+		if (UMaterialGraph* Graph = Cast<UMaterialGraph>(Root->GetGraph()))
+		{
+			const FString Wanted = Name.Replace(TEXT(" "), TEXT(""));
+			for (const FMaterialInputInfo& Input : Graph->MaterialInputs)
+			{
+				const FString* Source = FTextInspector::GetSourceString(Input.GetName());
+				const FString& Attribute = FMaterialAttributeDefinitionMap::GetAttributeName(Input.GetProperty());
+				if ((Source && Source->Replace(TEXT(" "), TEXT("")).Equals(Wanted, ESearchCase::IgnoreCase)) ||
+					Attribute.Replace(TEXT(" "), TEXT("")).Equals(Wanted, ESearchCase::IgnoreCase))
+				{
+					return Node->FindPin(FName(*Input.GetName().ToString()), Direction);
+				}
+			}
+		}
+	}
+	return nullptr;
+}
+
 static UEdGraphNode* KismoFindNode(UEdGraph* Graph, FName Name)
 {
 	for (UEdGraphNode* Node : Graph->Nodes)
@@ -433,7 +503,7 @@ static int32 KismoMergeRefused(UEdGraph* Graph, const TArray<UEdGraphNode*>& Kep
 		}
 		for (const FKismoTextPin& TextPin : Block.Pins)
 		{
-			UEdGraphPin* Mine = Target->FindPin(FName(*TextPin.Name), TextPin.bOutput ? EGPD_Output : EGPD_Input);
+			UEdGraphPin* Mine = KismoFindPinByName(Target, TextPin.Name, TextPin.bOutput ? EGPD_Output : EGPD_Input);
 			if (!Mine)
 			{
 				continue;
@@ -462,7 +532,7 @@ static int32 KismoMergeRefused(UEdGraph* Graph, const TArray<UEdGraphNode*>& Kep
 				{
 					if (const FKismoTextPin* const* Described = PinsById.Find(Link.Value))
 					{
-						OtherPin = Other->FindPin(FName(*(*Described)->Name), (*Described)->bOutput ? EGPD_Output : EGPD_Input);
+						OtherPin = KismoFindPinByName(Other, (*Described)->Name, (*Described)->bOutput ? EGPD_Output : EGPD_Input);
 					}
 				}
 				if (OtherPin && !Mine->LinkedTo.Contains(OtherPin))
@@ -618,6 +688,26 @@ int32 UKismoLibrary::ExportGraphNodes(UObject* Asset, FName GraphName, FString& 
 		}
 	}
 	FEdGraphUtilities::ExportNodesToText(Nodes, OutText);
+	if (UMaterialGraph* MaterialGraph = Cast<UMaterialGraph>(Graph))
+	{
+		// The material output's pins in English, so the text works in an editor of any language
+		bool bTranslated = false;
+		for (const FMaterialInputInfo& Input : MaterialGraph->MaterialInputs)
+		{
+			const FString* Source = FTextInspector::GetSourceString(Input.GetName());
+			bTranslated = bTranslated || (Source && *Source != Input.GetName().ToString());
+		}
+		for (const FMaterialInputInfo& Input : MaterialGraph->MaterialInputs)
+		{
+			const FString English = KismoMaterialInputEnglish(Input, bTranslated);
+			const FString Shown = Input.GetName().ToString();
+			if (English != Shown)
+			{
+				OutText.ReplaceInline(*FString::Printf(TEXT("PinName=\"%s\",PinType.PinCategory=\"materialinput\""), *Shown),
+					*FString::Printf(TEXT("PinName=\"%s\",PinType.PinCategory=\"materialinput\""), *English), ESearchCase::CaseSensitive);
+			}
+		}
+	}
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
 		// Material expressions go back to the material after copying
@@ -721,14 +811,14 @@ TArray<FString> UKismoLibrary::CompileWithLog(UObject* Asset)
 		Material->PreEditChange(nullptr);
 		Material->PostEditChange();
 		int32 Errors = 0;
-		FMaterialResource* Resource = IsRunningCommandlet() ? nullptr : Material->GetMaterialResource(GMaxRHIFeatureLevel);
+		FMaterialResource* Resource = IsRunningCommandlet() ? nullptr : Material->GetMaterialResource(KISMO_MATERIAL_TARGET);
 		if (!Resource)
 		{
 			// Without a renderer (commandlet) the material keeps no shaders: compile one resource ourselves. It stays
 			// alive: deleting it right after the compile crashes the shader compiler.
 			static TArray<FMaterialResource*> Kept;
 			FMaterialResource* Own = Material->AllocateResource();
-			Own->SetMaterial(Material, nullptr, GMaxRHIFeatureLevel, EMaterialQualityLevel::High);
+			Own->SetMaterial(Material, nullptr, KISMO_MATERIAL_TARGET, EMaterialQualityLevel::High);
 			Own->CacheShaders(GMaxRHIShaderPlatform, EMaterialShaderPrecompileMode::Synchronous);
 			Kept.Add(Own);
 			Resource = Own;
@@ -2063,7 +2153,7 @@ static UEdGraphPin* KismoFindPin(UObject* Asset, FName GraphName, FName NodeName
 	{
 		return nullptr;
 	}
-	UEdGraphPin* Pin = Node->FindPin(PinName);
+	UEdGraphPin* Pin = KismoFindPinByName(Node, PinName.ToString());
 	if (!Pin)
 	{
 		// Also accept the name the editor shows (e.g. "Target" for "self", "In String" for "InString")
@@ -2481,6 +2571,14 @@ FString UKismoLibrary::RenderWidget(UWidgetBlueprint* Blueprint, const FString& 
 	for (int32 Frame = 0; Frame < 4; ++Frame)
 	{
 		Renderer.DrawWidget(Target, Slate, Size, 0.f);
+		if (Frame == 0)
+		{
+			// The first frame asked for the images' textures: let them finish compiling (newer engines build them in
+			// the background, so a quick render showed empty images) and stream them in fully
+			FAssetCompilingManager::Get().FinishAllCompilation();
+			IStreamingManager::Get().StreamAllResources(10.f);
+			FlushRenderingCommands();
+		}
 		if (Frame == 1)
 		{
 			KismoUpdateSlateAtlases();  // vector images get rasterized for the frames after

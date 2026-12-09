@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 (2026-12-09)
+
+- Unreal Engine 5.8: the plugin builds and runs on 5.8.4 (one zip per engine, `UE5.3` and `UE5.8`). Tested headless
+  and live: graphs, widget trees, patches, members, structs, enums, materials, pictures and checks.
+- Editors in other languages: the material output's pins have translated names there ("Basisfarbe"), so links to the
+  output from text got lost. Kismo now also takes the English names when it applies text and patches, and writes
+  English names when it exports, so material text works across editor languages.
+- Pictures: widget renders wait for their images' textures to finish compiling and streaming. 5.8 builds textures
+  in the background, so a render could show empty images.
+
 ## 0.5.2 (2026-12-09)
 
 - Setup in one sentence: the README has "Setup steps for agents", so a user can tell their agent "Install Kismo from
