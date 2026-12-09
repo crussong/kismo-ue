@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1 (2026-12-09)
+
+- Material output pins whose name the engine extends with the material's state ("Opacity Override" instead of
+  Opacity while a Substrate front material is connected) are found under either name, in text and in patches.
+- Tested on 5.8 with Substrate (Slab BSDF into Front Material, export, apply, compare: identical) and on the Third
+  Person template (every Blueprint graph exported, applied back and exported again: no changes besides the function
+  entry's object name).
+
 ## 0.6.0 (2026-12-09)
 
 - Unreal Engine 5.8: the plugin builds and runs on 5.8.4 (one zip per engine, `UE5.3` and `UE5.8`). Tested headless

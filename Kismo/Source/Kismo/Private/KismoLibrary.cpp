@@ -442,6 +442,23 @@ static UEdGraphPin* KismoFindPinByName(UEdGraphNode* Node, const FString& Name, 
 					return Node->FindPin(FName(*Input.GetName().ToString()), Direction);
 				}
 			}
+			// A name the engine extends with the material's state ("Opacity Override" for Opacity while a Substrate
+			// front material is connected): the input whose attribute name is the longest start of the wanted name
+			const FMaterialInputInfo* Best = nullptr;
+			int32 BestLength = 0;
+			for (const FMaterialInputInfo& Input : Graph->MaterialInputs)
+			{
+				const FString Attribute = FMaterialAttributeDefinitionMap::GetAttributeName(Input.GetProperty()).Replace(TEXT(" "), TEXT(""));
+				if (Attribute.Len() > BestLength && Wanted.StartsWith(Attribute, ESearchCase::IgnoreCase))
+				{
+					Best = &Input;
+					BestLength = Attribute.Len();
+				}
+			}
+			if (Best)
+			{
+				return Node->FindPin(FName(*Best->GetName().ToString()), Direction);
+			}
 		}
 	}
 	return nullptr;

@@ -105,7 +105,7 @@ Change nothing besides what these steps say. Paths below use forward slashes; th
    ```
    (Without it: the zip under "Assets" on `https://github.com/crussong/kismo-ue/releases/latest`.) Unzip it there
    (your user folder + `/Kismo`). It contains one folder, `Kismo-<version>`, with the plugin (`Kismo/`) and the tools
-   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-0.6.0`.
+   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-0.6.1`.
 2. **Plugin:** copy `<kismo>/Kismo` to `<project>/Plugins/Kismo` (create `Plugins` if needed).
 3. **Enable three plugins** in the `.uproject` (JSON): `Kismo`, `PythonScriptPlugin`, `EditorScriptingUtilities`.
    If there is no `"Plugins"` list, add one. For each name: if an entry exists, set `"Enabled": true`; otherwise add
@@ -521,6 +521,10 @@ Without MCP, the same loop works with `kismo_apply.py` on the command line.
   replication and instance-editable flags, set and map types, interfaces a Blueprint implements, and settings of
   components inherited from a parent Blueprint.
 - Materials: material graphs only, not material functions or material instances.
+- The material output's inputs take links, not typed-in values: `set` on them is refused by the material editor
+  (connect a constant instead).
+- A function graph applied again gets a new name for its entry node (`K2Node_FunctionEntry_0` becomes `_1`); links
+  and behaviour stay the same. Export again before patching by node name.
 
 ## Support Kismo
 
