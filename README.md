@@ -44,9 +44,10 @@ Python (`unreal.KismoLibrary`).
 | `python/kismo_apply.py` | The driver. Starts `UnrealEditor-Cmd` headless and runs jobs from a JSON config: create the asset, add members, create structs and enums, replace or patch a graph, replace a widget tree, compile, print messages and hints, save only with 0 errors. `--check` does all of it without saving, `--export` writes assets out as text, `--render` as pictures. |
 | `python/kismo_describe.py` | Turns copy/paste text into a short outline (about 20 times smaller), diffs two versions node by node, and lints for typical traps (`--lint`). Plain Python, no editor. |
 | `python/kismo_mcp.py` | An MCP server for AI agents (Claude Code, Codex, Cursor, ...): read, outline, diff, patch, apply, check, compile and look at Blueprints and materials as tools, in the open editor or headless. |
-| `python/kismo_nodes.py` | Builds node text in Python: events, function calls, branches, variables, loops, Print String. |
+| `python/kismo_nodes.py` | Builds node text in Python: events (interface events too), function calls, branches, variables, loops, Print String. |
 | `python/kismo_widgets.py` | Builds UMG widget-tree text in Python: text, borders, boxes, buttons, size boxes, slots, colors. |
-| `examples/hello/` | An actor Blueprint and a widget Blueprint with its graph, from Python to compiled assets; an enum, a struct, a Blueprint built from members only, and a material. |
+| `examples/hello/` | An actor Blueprint and a widget Blueprint with its graph, from Python to compiled assets; an enum, a struct, a Blueprint Interface, a Blueprint built from members only, and a material. |
+| `tests/run_tests.py` | The test suite: the round trips below, run headless against every installed engine. |
 
 ### Plugin functions (`unreal.KismoLibrary`)
 
@@ -107,7 +108,7 @@ Change nothing besides what these steps say. Paths below use forward slashes; th
    ```
    (Without it: the zip under "Assets" on `https://github.com/crussong/kismo-ue/releases/latest`.) Unzip it there
    (your user folder + `/Kismo`). It contains one folder, `Kismo-<version>`, with the plugin (`Kismo/`) and the tools
-   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-0.9.0`.
+   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-1.0.0`.
 2. **Plugin:** copy `<kismo>/Kismo` to `<project>/Plugins/Kismo` (create `Plugins` if needed).
 3. **Enable three plugins** in the `.uproject` (JSON): `Kismo`, `PythonScriptPlugin`, `EditorScriptingUtilities`.
    If there is no `"Plugins"` list, add one. For each name: if an entry exists, set `"Enabled": true`; otherwise add
@@ -269,13 +270,8 @@ BP_KismoChest saved: True
 - **Interfaces:** `"create": "interface"` makes a Blueprint Interface; give it `functions`. `"interfaces"` lists what a
   Blueprint implements (a Blueprint Interface path or a native one like `/Script/Engine.Interface_AssetUserData`).
   Interface functions with outputs get their own graph (write it with `"graph": "CanUse"`); the others are events
-  for the EventGraph, pasted like any event node:
-  ```
-  Begin Object Class=/Script/BlueprintGraph.K2Node_Event Name="K2Node_Event_Use"
-     EventReference=(MemberParent="/Script/CoreUObject.Class'/Game/KismoExample/BPI_KismoUsable.BPI_KismoUsable_C'",MemberName="Use")
-     bOverrideFunction=True
-  End Object
-  ```
+  for the EventGraph: `kismo_nodes.interface_event("/Game/KismoExample/BPI_KismoUsable", "Use", 0, 0)` writes one,
+  or paste one copied from the editor.
 - **Every step can run again.** What exists stays (`Speed exists`), what is missing is added.
 - **Values are checked.** Numbers, bools and enum entries (by their display name) are checked before they are set;
   `abc` for a float is an error, not a silent 0.
@@ -446,7 +442,8 @@ Rendering needs a real renderer, so headless it starts the full editor off scree
 ## Writing graphs
 
 - **From Python:** see `kismo_nodes.py` and `examples/hello/make_hello.py`. Each helper returns a node; `link()`
-  wires pins by name, `to_text()` gives the paste text.
+  wires pins by name, `to_text()` gives the paste text. An interface's event:
+  `interface_event("/Game/BPI_Usable", "Use", 0, 0)`.
 - **From the editor:** select nodes, Ctrl+C, paste into a text file. That text is a valid job, and it is the best
   way to learn how a node you have never generated looks (pin names, hidden pins, defaults).
 - **Widgets:** `kismo_widgets.py` builds designer trees (see `examples/hello/make_hello_widget.py`). Or copy
@@ -550,6 +547,32 @@ messages and refused nodes, checks the result with `kismo_diff` and `kismo_rende
 A human only looks at the result.
 
 Without MCP, the same loop works with `kismo_apply.py` on the command line.
+
+## Tests
+
+`tests/run_tests.py` runs Kismo against every Unreal Engine 5 it finds, headless, in a fresh project per engine (in
+`%TEMP%/kismo-tests`, never in your projects):
+
+```
+python tests/run_tests.py --zips <folder with the release zips>    # or --build, or --plugin 5.8=<built plugin>
+python tests/run_tests.py --engine 5.8 --quick                     # one engine, without renders and template
+```
+
+| Test | What must hold |
+|---|---|
+| `status` | The MCP server, started in the project folder, finds project, engine and plugin by itself |
+| `example` | `examples/hello` runs with 0 errors, and a second time too |
+| `roundtrip` | Export, apply back, export: graphs, widget tree and material identical, node names included |
+| `members` | A Blueprint's members and graphs rebuild in another Blueprint identically |
+| `options` | Variable options set, exported, switched off again |
+| `containers` | Sets, maps, a Blueprint Interface, a native interface and an interface event (from `kismo_nodes`), rebuilt elsewhere identically |
+| `patch_check` | A patch with `--check` compiles and saves nothing |
+| `errors` | Wrong types, options, names and interfaces are refused with their message, and nothing is saved |
+| `render` | Pictures of a graph, a widget (1280x720) and a material |
+| `template` | Epic's Third Person template: every graph and the variables round-trip; an Animation Blueprint on its skeleton |
+
+It prints a table per engine and exits with 1 if anything failed; each step's log is in the work folder. Live mode
+(a running editor) is not part of it.
 
 ## Limits
 

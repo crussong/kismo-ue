@@ -20,7 +20,7 @@ __all__ = [
     "guid", "Pin", "Node", "link", "chain", "to_text", "reset_names",
     "OBJ", "STRUCT", "ACTOR", "OBJECT", "GAMEPLAY_STATICS", "MATH", "SYSTEM", "STD_MACROS",
     "R", "F", "B", "I", "S", "N", "O", "ST",
-    "fn", "lib", "call_self", "self_node", "branch", "event", "begin_play", "tick", "custom_event",
+    "fn", "lib", "call_self", "self_node", "branch", "event", "interface_event", "begin_play", "tick", "custom_event",
     "var_get", "var_set", "input_key", "for_each", "print_string",
 ]
 
@@ -208,6 +208,19 @@ def event(owner, member, x, y, outputs=()):
     for name, cat, sub, _direction, _default, subobj in outputs:
         n.pin(name, cat, "out", sub_category=sub, sub_object=subobj)
     return n
+
+
+def interface_event(interface, member, x, y, outputs=()):
+    """The event of an interface function without outputs, for the EventGraph of a Blueprint that implements it:
+    interface_event("/Game/BPI_Usable", "Use", 0, 0, [O("ByWho", ACTOR, out=True)]). interface is a Blueprint
+    Interface asset path (its _C class is used) or a native interface class (/Script/Module.Name). Functions with
+    outputs are not events: they get their own graph."""
+    if not interface.startswith("/Script/"):  # an asset (/Game/..., a plugin's content): its generated class
+        if "." not in interface.rsplit("/", 1)[-1]:
+            interface = "%s.%s_C" % (interface, interface.rsplit("/", 1)[-1])
+        elif not interface.endswith("_C"):
+            interface += "_C"
+    return event(interface, member, x, y, outputs)
 
 
 def begin_play(x, y):

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.0 (unreleased)
+
+- Test suite: `tests/run_tests.py` runs the round trips of this changelog headless against every installed engine,
+  in a fresh project per engine: the example (twice), export → apply → export identical (graphs, widget tree,
+  material, node names), members rebuilt elsewhere, variable options on and off, sets, maps and interfaces,
+  `--check` saving nothing, wrong input refused with nothing saved, pictures, and Epic's Third Person template with
+  an Animation Blueprint. It prints a table per engine and exits with 1 on a failure. Run against 0.6.1, it fails
+  where features are missing, so it really checks.
+- `kismo_nodes.interface_event(interface, member, x, y)` writes an interface's event for the EventGraph (a
+  Blueprint Interface path or a native interface); the README uses it instead of raw node text.
+- Passed 30 of 30 on 5.3, 5.7 and 5.8. The plugin binaries are the same as in 0.9.0.
+
 ## 0.9.0 (2026-12-09)
 
 - Sets and maps: `set<name>`, `map<name, struct:/Game/S_Item>` for variables, function and dispatcher parameters and
