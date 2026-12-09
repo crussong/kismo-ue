@@ -584,9 +584,84 @@ def t_template(env, plugin):
     return note
 
 
+def t_setup(env, plugin):
+    """kismo_setup.py on a bare project: preview changes nothing, install backs up and installs, a second install
+    changes nothing, verify builds the example without saving, restore gives back the project byte for byte."""
+    kit = os.path.join(env.work, "kit")
+    shutil.rmtree(kit, ignore_errors=True)
+    shutil.copytree(plugin, os.path.join(kit, "Kismo"), ignore=shutil.ignore_patterns("Intermediate", "*.pdb"))
+    shutil.copytree(PY, os.path.join(kit, "python"), ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(os.path.dirname(EXAMPLE), os.path.join(kit, "examples", "hello"))
+    folder = os.path.join(env.work, "SetupProject")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(os.path.join(folder, "Config"))
+    os.makedirs(os.path.join(folder, "Plugins", "OtherTool"))
+    up = os.path.join(folder, "SetupProject.uproject")
+    files = {
+        up: '{\r\n\t"FileVersion": 3,\r\n\t"EngineAssociation": "%s",\r\n\t"Plugins": [\r\n\t\t{\r\n'
+            '\t\t\t"Name": "PythonScriptPlugin",\r\n\t\t\t"Enabled": false\r\n\t\t}\r\n\t]\r\n}\r\n' % env.ver,
+        os.path.join(folder, "Config", "DefaultEngine.ini"):
+            "[/Script/EngineSettings.GameMapsSettings]\r\nGameDefaultMap=/Engine/Maps/Entry\r\n\r\n"
+            "[/Script/PythonScriptPlugin.PythonScriptPluginSettings]\r\nbRemoteExecution=False\r\n",
+        os.path.join(folder, ".mcp.json"): '{"mcpServers": {"other": {"command": "node", "args": ["x.js"]}}}\n',
+        os.path.join(folder, "Plugins", "OtherTool", "OtherTool.uplugin"): '{"FileVersion": 3}\n',
+    }
+    for path, text in files.items():
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+    script = os.path.join(kit, "python", "kismo_setup.py")
+
+    def setup(*a):
+        r = subprocess.run([sys.executable, script] + list(a) + ["--json"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=3600)
+        with open(env.path("logs", "setup_%s.log" % a[0]), "a", encoding="utf-8") as f:
+            f.write(r.stdout + r.stderr)
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise Fail("kismo_setup %s: no JSON: %s" % (a[0], (r.stdout + r.stderr)[-300:]))
+
+    def status(res):
+        return {s["step"]: s["status"] for s in res["steps"]}
+
+    res = setup("install", up, "--dry-run")
+    if not res["ok"] or any(read(p) != t.replace("\r\n", "\n") for p, t in files.items()) or \
+            os.path.isdir(os.path.join(folder, "Plugins", "Kismo")):
+        raise Fail("the preview changed something or failed: %s" % res)
+    res = setup("install", up)
+    st = status(res)
+    want = {"backup": "done", "plugin": "done", "uproject": "done", "remote_execution": "done", "mcp": "done",
+            "other_plugins": "ok"}
+    if not res["ok"] or st != want:
+        raise Fail("install: %s" % res.get("problems") or st)
+    with open(os.path.join(folder, "Config", "DefaultEngine.ini"), encoding="utf-8", newline="") as f:
+        ini = f.read()
+    if "bRemoteExecution=True\r\n" not in ini or ini.count("\n") != ini.count("\r\n"):
+        raise Fail("DefaultEngine.ini lost its CRLF line ends or Remote Execution: %r" % ini)
+    servers = json.loads(read(os.path.join(folder, ".mcp.json")))["mcpServers"]
+    if set(servers) != {"other", "kismo"}:
+        raise Fail(".mcp.json servers: %s" % sorted(servers))
+    res = setup("install", up)
+    if set(status(res).values()) - {"ok", "skipped"}:
+        raise Fail("a second install changed something: %s" % status(res))
+    res = setup("verify", up)
+    if not res["ok"] or status(res).get("build_test") != "ok":
+        raise Fail("verify: %s" % [s["detail"] for s in res["steps"] if s["status"] != "ok"])
+    res = setup("restore", up)
+    if not res["ok"]:
+        raise Fail("restore: %s" % res.get("problems"))
+    for path, text in files.items():
+        with open(path, encoding="utf-8", newline="") as f:
+            if f.read() != text:
+                raise Fail("restore: %s is not as before" % os.path.relpath(path, folder))
+    if os.path.isdir(os.path.join(folder, "Plugins", "Kismo")):
+        raise Fail("restore left Plugins/Kismo")
+    return "preview, install, no-op reinstall, verify, restore byte for byte"
+
+
 TESTS = [("status", t_status), ("example", t_example), ("roundtrip", t_roundtrip), ("members", t_members),
          ("options", t_options), ("containers", t_containers_interfaces), ("patch_check", t_patch_check),
-         ("errors", t_errors), ("render", t_render), ("template", t_template)]
+         ("errors", t_errors), ("render", t_render), ("template", t_template), ("installer", t_setup)]
 SLOW = {"render", "template"}
 NEEDS_EXAMPLE = {"roundtrip", "members", "patch_check", "render"}
 
@@ -678,7 +753,7 @@ def main():
         for name, fn in tests:
             t0 = time.time()
             try:
-                note = fn(env, plugin) if name == "template" else fn(env)
+                note = fn(env, plugin) if name in ("template", "installer") else fn(env)
                 ok = True
             except Fail as e:
                 ok, note = False, str(e)

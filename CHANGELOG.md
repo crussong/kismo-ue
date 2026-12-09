@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0 (2026-12-09)
+
+- Guided setup. `python/kismo_setup.py` installs Kismo into a project the same way for every user and agent:
+  `scan` lists Unreal projects (engine, Kismo version, editor open), `install --dry-run` shows what will change,
+  `install` copies every file it changes to `<project>/Saved/KismoBackup/<time>/` first and then installs the
+  plugin, enables the three plugins, turns on Remote Execution and registers the MCP server (`--agent claude`,
+  `codex`, `cursor`, `vscode`), `verify` builds and compiles the example headless without saving anything, and
+  `restore` gives the project back byte for byte. It refuses while the project is open in the editor and when the
+  zip is built for another engine (by the engine's build id), keeps the files' line ends, and a second install
+  changes nothing. `--json` for agents.
+- "Setup steps for agents" rewritten around it: five steps (check, download, preview, install, verify), two
+  questions (which project, install now?), and a fixed way to present them: step headings with a progress bar,
+  results as a colored list, one question at a time, a finish card with the backup, the next steps and three
+  first things to try.
+- The test suite has a new test, `installer`, for all of the above (11 tests per engine now).
+
 ## 1.0.0 (2026-12-09)
 
 - Test suite: `tests/run_tests.py` runs the round trips of this changelog headless against every installed engine,

@@ -43,6 +43,7 @@ Python (`unreal.KismoLibrary`).
 | `Kismo/` | The editor plugin (C++, editor-only, no runtime code). |
 | `python/kismo_apply.py` | The driver. Starts `UnrealEditor-Cmd` headless and runs jobs from a JSON config: create the asset, add members, create structs and enums, replace or patch a graph, replace a widget tree, compile, print messages and hints, save only with 0 errors. `--check` does all of it without saving, `--export` writes assets out as text, `--render` as pictures. |
 | `python/kismo_describe.py` | Turns copy/paste text into a short outline (about 20 times smaller), diffs two versions node by node, and lints for typical traps (`--lint`). Plain Python, no editor. |
+| `python/kismo_setup.py` | Installs Kismo into a project and undoes it: finds projects, shows what will change, backs up, installs, registers the MCP server, proves it works with a test build that saves nothing. |
 | `python/kismo_mcp.py` | An MCP server for AI agents (Claude Code, Codex, Cursor, ...): read, outline, diff, patch, apply, check, compile and look at Blueprints and materials as tools, in the open editor or headless. |
 | `python/kismo_nodes.py` | Builds node text in Python: events (interface events too), function calls, branches, variables, loops, Print String. |
 | `python/kismo_widgets.py` | Builds UMG widget-tree text in Python: text, borders, boxes, buttons, size boxes, slots, colors. |
@@ -91,54 +92,108 @@ the `.uproject`, and say:
 
 > Install Kismo from github.com/crussong/kismo-ue into this project. Follow "Setup steps for agents" in its README.
 
-When it is done, restart the agent in the project folder and open the project in the Unreal Editor. That's it: ask
-for a Blueprint.
+The agent walks you through five short steps: it finds your project, shows exactly what will change and asks
+before it changes anything, backs up every file it touches, installs, and proves it works by building a test
+Blueprint (nothing is saved). If you ever want it gone: `kismo_setup.py restore` puts everything back.
 
 ### Setup steps for agents
 
-Work in the user's project folder (`<project>`, the folder with the `.uproject`), with the Unreal Editor closed.
-Change nothing besides what these steps say. Paths below use forward slashes; they work on Windows too.
+You are installing Kismo for a user who may not be technical. Two things matter equally: **the practice** (change
+nothing the user didn't agree to, back up first, prove it works) and **the presentation** (guide them step by step,
+calm and clear). `kismo_setup.py` does the work and reports every step; your job is to run it in the right order,
+show its results as below, and ask the two questions. Speak the user's language.
 
-0. **Check:** Windows, Unreal Engine 5.3, 5.7 or 5.8 installed (the project's `EngineAssociation` says which), and
-   Python 3.9+ (`python --version`, or `py --version`).
-1. **Download and unzip** the newest release for the project's engine (`UE5.3`, `UE5.7` or `UE5.8` in the file
-   name). With the GitHub CLI, for 5.8:
-   ```
-   gh release download -R crussong/kismo-ue --pattern "Kismo-*-UE5.8-Win64.zip" --dir "$HOME/Kismo"
-   ```
-   (Without it: the zip under "Assets" on `https://github.com/crussong/kismo-ue/releases/latest`.) Unzip it there
-   (your user folder + `/Kismo`). It contains one folder, `Kismo-<version>`, with the plugin (`Kismo/`) and the tools
-   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-1.0.0`.
-2. **Plugin:** copy `<kismo>/Kismo` to `<project>/Plugins/Kismo` (create `Plugins` if needed).
-3. **Enable three plugins** in the `.uproject` (JSON): `Kismo`, `PythonScriptPlugin`, `EditorScriptingUtilities`.
-   If there is no `"Plugins"` list, add one. For each name: if an entry exists, set `"Enabled": true`; otherwise add
-   `{"Name": "<name>", "Enabled": true}`. Keep all other entries and keys as they are.
-4. **Live mode:** in `<project>/Config/DefaultEngine.ini` (create the file if it is missing), the section
-   `[/Script/PythonScriptPlugin.PythonScriptPluginSettings]` must contain `bRemoteExecution=True`. If the section
-   exists, set that line inside it (replace a `False`); otherwise add the section at the end:
-   ```ini
-   [/Script/PythonScriptPlugin.PythonScriptPluginSettings]
-   bRemoteExecution=True
-   ```
-5. **Register the MCP server** for this project. Kismo finds the `.uproject` in the folder the agent runs in and
-   the engine from the project's `EngineAssociation`, so the only path is Kismo's own.
-   - Claude Code: create or extend `<project>/.mcp.json` (keep other servers in it):
-     ```json
-     {"mcpServers": {"kismo": {"command": "python", "args": ["<kismo>/python/kismo_mcp.py"]}}}
-     ```
-     Or, with the `claude` command on PATH, run in `<project>`: `claude mcp add kismo -- python "<kismo>/python/kismo_mcp.py"`
-     (registers it for this folder only).
-   - Other agents: the same command and argument in their MCP config (Codex `.codex/config.toml`, Cursor
-     `.cursor/mcp.json`, VS Code `.vscode/mcp.json`, ...).
-   - Use `py` instead of `python` if only `py` worked in step 0.
-6. **Check** from `<project>`, without the editor: `python "<kismo>/python/kismo_mcp.py" --help` must run, and
-   the user's next `kismo_status` call should show the engine, the project, `Kismo plugin in the project: yes` and
-   `Remote Execution enabled in DefaultEngine.ini: yes`. The route is `headless` while the editor is closed and
-   `live editor` once it has the project open; both are right.
-7. **Tell the user:** restart the agent from the project folder (Claude Code asks once to allow the server from
-   `.mcp.json`), then open the project in the Unreal Editor.
+**The five steps**
 
-If the engine is installed somewhere Kismo doesn't look, add `"--engine", "<engine folder>"` to the args.
+1. **Check.** Windows; Python 3.9+ (`python --version`, else `py --version`: then use `py` below). Find the
+   project: a `.uproject` in the folder you run in. If there is none, look in its subfolders,
+   `~/Documents/Unreal Projects` and the user's folder (3 levels deep, skip `Saved`, `Intermediate`, `Binaries`,
+   `DerivedDataCache`). Read each one's `EngineAssociation`: Kismo ships for **5.3, 5.7 and 5.8**. Projects on
+   another version are a `!` line ("no Kismo build for 5.6 yet"), never an answer to pick. One supported project:
+   confirm it. Several: **question 1**, which one. None: stop and say so plainly (building from source is possible,
+   see "Install by hand").
+2. **Download** the newest release for that engine and unzip it to `~/Kismo` (`<kismo>` below is the unzipped
+   `Kismo-<version>` folder). With the GitHub CLI:
+   `gh release download -R crussong/kismo-ue --pattern "Kismo-*-UE5.8-Win64.zip" --dir "$HOME/Kismo"`.
+   Without it (PowerShell):
+   ```powershell
+   $a = (Invoke-RestMethod https://api.github.com/repos/crussong/kismo-ue/releases/latest).assets |
+        Where-Object name -like "*-UE5.8-Win64.zip"
+   New-Item -ItemType Directory -Force "$HOME/Kismo" | Out-Null
+   Invoke-WebRequest $a.browser_download_url -OutFile "$HOME/Kismo/$($a.name)"
+   Expand-Archive "$HOME/Kismo/$($a.name)" "$HOME/Kismo" -Force
+   ```
+3. **Preview.** `python <kismo>/python/kismo_setup.py install "<.uproject>" --dry-run --json`. Show what will change
+   and where the backup goes (`<project>/Saved/KismoBackup/`), then **question 2**: install now? Pass `--agent`
+   for the agent you are (`claude` writes `.mcp.json`; `codex`, `cursor`, `vscode`, or `none`).
+4. **Install.** The same command without `--dry-run`. It refuses while the project is open in the editor or when
+   the zip is for another engine; then show the reason and what to do, and wait.
+5. **Verify.** `python <kismo>/python/kismo_setup.py verify "<.uproject>" --json`. It builds and compiles the
+   example Blueprints headless and saves nothing (about a minute; the first start of a big project takes longer,
+   say so). Then show the finish card.
+
+Every command exits with 0 when it worked. In `--json`, each step has a `status`: `done` (changed something),
+`ok` (already right), `skipped`, `warning`, `error`. Never go on after an `error`. Change nothing yourself that the
+script doesn't: no other files, no other plugins (the script names other plugins in the project; just mention
+them).
+
+**How to show it.** One message per step. Each step looks the same:
+
+- a heading `Kismo setup · Step N of 5 · <title>` with a progress bar `▰▰▰▱▱` (filled = this step and the ones
+  before);
+- one sentence on what happens and why;
+- the results in a `diff` block: `+` for done and ok, `-` for errors, a plain line starting with `!` for warnings;
+- at most one question, with numbered answers (use your client's choice buttons if it has them).
+
+No raw command output, no JSON, no stack traces; full paths only where the user needs them (the project, the
+backup). When something fails: what happened, why, and the one thing to do, in that order. In the finish card,
+the three first things to try name real assets of the project where you can (a `BP_` or `WBP_` file under
+`Content`), so the user sees Kismo work on their own work.
+
+Example, step 3:
+
+> ### Kismo setup · Step 3 of 5 · Preview
+> `▰▰▰▱▱`
+>
+> Nothing has changed yet. This is what installing will do in **ShooterGame**:
+>
+> ```diff
+> + Plugins/Kismo                add Kismo 1.1.0
+> + ShooterGame.uproject         enable Kismo, Python, Editor Scripting
+> + Config/DefaultEngine.ini     Remote Execution on (live mode)
+> + .mcp.json                    register the kismo server
+> ! Other plugins in the project: GSAutomation (not touched)
+> ```
+>
+> Every file above is copied to `Saved/KismoBackup/` first.
+>
+> **Install now?** 1 · Yes, install   2 · No, stop here
+
+The finish card:
+
+> ### ✅ Kismo is ready · Step 5 of 5
+> `▰▰▰▰▰`
+>
+> ```diff
+> + Kismo 1.1.0 for UE 5.8 in ShooterGame
+> + Test build: 7 example assets built and compiled, nothing saved
+> + Backup: Saved/KismoBackup/2026-12-09_143012
+> ```
+>
+> | Next | |
+> |---|---|
+> | 1 | Restart me in the project folder, so I load the Kismo tools (allow the `kismo` server once) |
+> | 2 | Open the project in the Unreal Editor |
+>
+> **Then try one of these:**
+> - "Explain the Blueprint BP_ThirdPersonCharacter to me"
+> - "Make a door that opens when I press E"
+> - "Show me a picture of WBP_MainMenu"
+>
+> To undo everything: `python <kismo>/python/kismo_setup.py restore "<.uproject>"`
+
+If the engine is installed somewhere Kismo doesn't look, add `"--engine", "<engine folder>"` to the server's args
+in the MCP config.
 
 ## Install by hand
 
@@ -570,6 +625,7 @@ python tests/run_tests.py --engine 5.8 --quick                     # one engine,
 | `errors` | Wrong types, options, names and interfaces are refused with their message, and nothing is saved |
 | `render` | Pictures of a graph, a widget (1280x720) and a material |
 | `template` | Epic's Third Person template: every graph and the variables round-trip; an Animation Blueprint on its skeleton |
+| `installer` | `kismo_setup.py` on a bare project: the preview changes nothing, install backs up and installs, a second install changes nothing, verify builds without saving, restore gives the project back byte for byte |
 
 It prints a table per engine and exits with 1 if anything failed; each step's log is in the work folder. Live mode
 (a running editor) is not part of it.
