@@ -81,7 +81,61 @@ Functions that return a string start it with `ok:` or `Error:`.
 | `render_graph(asset, graph, png, max_size)` | A screenshot of the whole graph as the graph editor shows it |
 | `compile_with_log(asset)` | Compile (Blueprint or material), then read the Compiler Results tab |
 
-## Install
+## Easiest setup: let your agent do it
+
+Close the Unreal Editor, start your agent (Claude Code, Codex, Cursor, ...) in your project folder, the one with
+the `.uproject`, and say:
+
+> Install Kismo from github.com/crussong/kismo-ue into this project. Follow "Setup steps for agents" in its README.
+
+When it is done, restart the agent in the project folder and open the project in the Unreal Editor. That's it: ask
+for a Blueprint.
+
+### Setup steps for agents
+
+Work in the user's project folder (`<project>`, the folder with the `.uproject`), with the Unreal Editor closed.
+Change nothing besides what these steps say. Paths below use forward slashes; they work on Windows too.
+
+0. **Check:** Windows, Unreal Engine 5.3 installed, and Python 3.9+ (`python --version`, or `py --version`).
+1. **Download and unzip** the newest release. With the GitHub CLI:
+   ```
+   gh release download -R crussong/kismo-ue --pattern "Kismo-*-UE5.3-Win64.zip" --dir "$HOME/Kismo"
+   ```
+   (Without it: the zip under "Assets" on `https://github.com/crussong/kismo-ue/releases/latest`.) Unzip it there
+   (your user folder + `/Kismo`). It contains one folder, `Kismo-<version>`, with the plugin (`Kismo/`) and the tools
+   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-0.5.2`.
+2. **Plugin:** copy `<kismo>/Kismo` to `<project>/Plugins/Kismo` (create `Plugins` if needed).
+3. **Enable three plugins** in the `.uproject` (JSON): `Kismo`, `PythonScriptPlugin`, `EditorScriptingUtilities`.
+   If there is no `"Plugins"` list, add one. For each name: if an entry exists, set `"Enabled": true`; otherwise add
+   `{"Name": "<name>", "Enabled": true}`. Keep all other entries and keys as they are.
+4. **Live mode:** in `<project>/Config/DefaultEngine.ini` (create the file if it is missing), the section
+   `[/Script/PythonScriptPlugin.PythonScriptPluginSettings]` must contain `bRemoteExecution=True`. If the section
+   exists, set that line inside it (replace a `False`); otherwise add the section at the end:
+   ```ini
+   [/Script/PythonScriptPlugin.PythonScriptPluginSettings]
+   bRemoteExecution=True
+   ```
+5. **Register the MCP server** for this project. Kismo finds the `.uproject` in the folder the agent runs in and
+   the engine from the project's `EngineAssociation`, so the only path is Kismo's own.
+   - Claude Code: create or extend `<project>/.mcp.json` (keep other servers in it):
+     ```json
+     {"mcpServers": {"kismo": {"command": "python", "args": ["<kismo>/python/kismo_mcp.py"]}}}
+     ```
+     Or, with the `claude` command on PATH, run in `<project>`: `claude mcp add kismo -- python "<kismo>/python/kismo_mcp.py"`
+     (registers it for this folder only).
+   - Other agents: the same command and argument in their MCP config (Codex `.codex/config.toml`, Cursor
+     `.cursor/mcp.json`, VS Code `.vscode/mcp.json`, ...).
+   - Use `py` instead of `python` if only `py` worked in step 0.
+6. **Check** from `<project>`, without the editor: `python "<kismo>/python/kismo_mcp.py" --help` must run, and
+   the user's next `kismo_status` call should show the engine, the project, `Kismo plugin in the project: yes` and
+   `Remote Execution enabled in DefaultEngine.ini: yes`. The route is `headless` while the editor is closed and
+   `live editor` once it has the project open; both are right.
+7. **Tell the user:** restart the agent from the project folder (Claude Code asks once to allow the server from
+   `.mcp.json`), then open the project in the Unreal Editor.
+
+If the engine is installed somewhere Kismo doesn't look, add `"--engine", "<engine folder>"` to the args.
+
+## Install by hand
 
 Tested with **Unreal Engine 5.3** on **Windows (Win64)**.
 
@@ -429,7 +483,9 @@ Register it with your agent. For Claude Code, a `.mcp.json` in your project:
 ```
 
 Other agents take the same command and arguments in their own MCP config. `--config kismo.json` works instead of
-`--engine` and `--project`.
+`--engine` and `--project`. Both can be left out when the agent runs in the project folder: Kismo takes the
+`.uproject` there (or one folder down) and finds the engine from its `EngineAssociation` (Epic launcher installs and
+registered source builds).
 
 **Two routes, picked per call:**
 

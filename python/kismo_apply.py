@@ -105,6 +105,79 @@ TAG = "[Kismo]"
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Finding the project and the engine (so a user only has to start the agent in the project folder)
+# ---------------------------------------------------------------------------------------------------------------
+def find_project(start=None):
+    """The .uproject in `start` (default: the current folder) or in one of its direct subfolders, or None when
+    there is none or more than one candidate."""
+    start = os.path.abspath(start or os.getcwd())
+    try:
+        names = sorted(os.listdir(start))
+    except OSError:
+        return None
+    here = [f for f in names if f.lower().endswith(".uproject")]
+    if here:
+        return os.path.join(start, here[0]) if len(here) == 1 else None
+    found = []
+    for d in names:
+        sub = os.path.join(start, d)
+        if d.startswith(".") or not os.path.isdir(sub):
+            continue
+        try:
+            found += [os.path.join(sub, f) for f in os.listdir(sub) if f.lower().endswith(".uproject")]
+        except OSError:
+            pass
+    return found[0] if len(found) == 1 else None
+
+
+def _is_engine(path):
+    return bool(path) and os.path.isfile(os.path.join(path, "Engine", "Binaries", "Win64", "UnrealEditor-Cmd.exe"))
+
+
+def find_engine(project=None):
+    """The engine folder for a .uproject, from its EngineAssociation: a launcher version ("5.3") through the Epic
+    launcher's install list or the registry, a source build (a GUID) through the builds UnrealVersionSelector
+    registered. Without a project, UE 5.3. None if nothing is installed where Kismo looks."""
+    assoc = ""
+    if project and os.path.isfile(project):
+        try:
+            with open(project, encoding="utf-8-sig") as f:
+                assoc = (json.load(f).get("EngineAssociation") or "").strip()
+        except (OSError, ValueError):
+            pass
+    is_version = bool(re.match(r"^\d+\.\d+$", assoc))
+    cands = []
+    if assoc and not is_version:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Epic Games\Unreal Engine\Builds") as k:
+                cands.append(winreg.QueryValueEx(k, assoc)[0])
+        except (ImportError, OSError):
+            pass
+    version = assoc if is_version else "5.3"
+    dat = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "Epic", "UnrealEngineLauncher",
+                       "LauncherInstalled.dat")
+    try:
+        with open(dat, encoding="utf-8") as f:
+            for app in json.load(f).get("InstallationList", []):
+                if app.get("AppName") == "UE_" + version:
+                    cands.append(app.get("InstallLocation"))
+    except (OSError, ValueError):
+        pass
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\EpicGames\\Unreal Engine\\" + version) as k:
+            cands.append(winreg.QueryValueEx(k, "InstalledDirectory")[0])
+    except (ImportError, OSError):
+        pass
+    cands.append(os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Epic Games", "UE_" + version))
+    for c in cands:
+        if _is_engine(c):
+            return os.path.normpath(c)
+    return None
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Outside the editor
 # ---------------------------------------------------------------------------------------------------------------
 def run_outside():
@@ -133,11 +206,12 @@ def run_outside():
     with open(cfg_path, encoding="utf-8") as f:
         cfg = json.load(f)
 
-    engine = args.engine or os.environ.get("KISMO_ENGINE") or cfg.get("engine")
     project = args.project or cfg.get("project")
+    project = os.path.normpath(os.path.join(base, project)) if project else (find_project(base) or find_project())
+    engine = args.engine or os.environ.get("KISMO_ENGINE") or cfg.get("engine") or find_engine(project)
     if not engine or not project:
-        sys.exit("Need an engine folder and a .uproject (config, --engine/--project or KISMO_ENGINE).")
-    project = os.path.normpath(os.path.join(base, project))
+        sys.exit("Need an engine folder and a .uproject (config, --engine/--project or KISMO_ENGINE; "
+                 "without them Kismo looks for a .uproject next to the config or in the current folder).")
     if not os.path.isfile(project):
         sys.exit("Project not found: " + project)
     all_jobs = cfg.get("jobs", {})

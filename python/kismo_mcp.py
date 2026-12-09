@@ -3,7 +3,10 @@
     python kismo_mcp.py --config path/to/kismo.json          # engine and project from a Kismo config
     python kismo_mcp.py --engine "C:/Program Files/Epic Games/UE_5.3" --project C:/Games/MyGame/MyGame.uproject
 
-Engine and project can also come from the environment: KISMO_ENGINE, KISMO_PROJECT.
+    python kismo_mcp.py                                      # started in the project folder: both found
+
+Engine and project can also come from the environment: KISMO_ENGINE, KISMO_PROJECT. Without any of these, Kismo
+takes the .uproject in the current folder (or one subfolder down) and the engine from its EngineAssociation.
 
 Two routes to the editor, picked per call (KISMO_MODE=auto, the default):
 - live: an Unreal Editor that has the project open and Remote Execution enabled (Project Settings > Plugins >
@@ -30,7 +33,7 @@ sys.path.insert(0, HERE)
 import kismo_apply  # noqa: E402  (outside the editor this only defines functions)
 import kismo_describe  # noqa: E402
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 PROTOCOL = "2025-06-18"
 CFG = {"engine": None, "project": None, "mode": "auto"}
 
@@ -136,7 +139,7 @@ def run(jobs):
     """Run jobs on the live editor if there is one (and the mode allows it), else headless.
     Returns (ok, lines, route)."""
     if not CFG["engine"] or not CFG["project"]:
-        return False, ["ERROR no engine or project configured (--config, --engine/--project, KISMO_ENGINE/KISMO_PROJECT)"], "-"
+        return False, ["ERROR no engine or project found: start the agent in the folder with the .uproject, or pass --project/--engine (or KISMO_PROJECT/KISMO_ENGINE)"], "-"
     note = None
     if CFG["mode"] in ("auto", "live"):
         session, node = find_live()
@@ -643,8 +646,9 @@ def main():
         engine = cfg.get("engine") or engine
         if cfg.get("project"):
             project = os.path.join(os.path.dirname(cfg_path), cfg["project"])
-    CFG["engine"] = args.engine or engine
-    CFG["project"] = os.path.normpath(os.path.abspath(args.project or project)) if (args.project or project) else None
+    project = args.project or project or kismo_apply.find_project()
+    CFG["project"] = os.path.normpath(os.path.abspath(project)) if project else None
+    CFG["engine"] = args.engine or engine or kismo_apply.find_engine(CFG["project"])
     CFG["mode"] = args.mode or os.environ.get("KISMO_MODE", "auto")
     serve()
 

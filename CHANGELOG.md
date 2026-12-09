@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.2 (2026-12-09)
+
+- Setup in one sentence: the README has "Setup steps for agents", so a user can tell their agent "Install Kismo from
+  github.com/crussong/kismo-ue into this project" and it does the download, plugin, `.uproject`, Remote Execution and
+  MCP registration.
+- `kismo_mcp.py` and `kismo_apply.py` find the project and the engine themselves: the `.uproject` in the current
+  folder (or one folder down, or next to the config) and the engine from its `EngineAssociation`, through the Epic
+  launcher's install list, the registry or registered source builds. `claude mcp add kismo -- python kismo_mcp.py`
+  needs no paths.
+
 ## 0.5.1 (2026-12-08)
 
 - Fix: when the editor refused nodes on import (a typo in a function name, or a function Blueprints may not call), a
