@@ -81,6 +81,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Kismo")
 	static FString AddVariable(UBlueprint* Blueprint, FName Name, const FString& Type, const FString& DefaultValue);
 
+	/** Sets a member variable's details-panel options from a JSON object, like the editor's checkboxes: "category",
+	 *  "tooltip", "instance_editable", "read_only", "expose_on_spawn", "private" (true/false), "replication"
+	 *  ("none", "replicated", "repnotify"; repnotify adds OnRep_<Name> like the editor), "rep_notify" (another
+	 *  function name), "replication_condition" (e.g. "OwnerOnly", "SkipOwner", "InitialOnly"). Keys left out stay as
+	 *  they are. Returns "ok: ..." or "Error: ...". */
+	UFUNCTION(BlueprintCallable, Category = "Kismo")
+	static FString SetVariableOptions(UBlueprint* Blueprint, FName Name, const FString& OptionsJson);
+
 	/** Adds a function graph (like + Function) with input and output parameters ("Name:type"), pure if bPure.
 	 *  For an existing function only the missing parameters are added. Returns "ok: ..." or "Error: ...". */
 	UFUNCTION(BlueprintCallable, Category = "Kismo")

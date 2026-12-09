@@ -33,7 +33,7 @@ sys.path.insert(0, HERE)
 import kismo_apply  # noqa: E402  (outside the editor this only defines functions)
 import kismo_describe  # noqa: E402
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 PROTOCOL = "2025-06-18"
 CFG = {"engine": None, "project": None, "mode": "auto"}
 
@@ -401,8 +401,18 @@ PARAMS = {"type": "array", "items": {"type": "string"}, "description": "\"Name:t
 VARIABLE = {
     "type": "object",
     "description": "A member variable: name, type (" + TYPES + "), optional default as the editor writes it (600, "
-                   "true, (X=1,Y=2,Z=3)). Existing variables are kept.",
-    "properties": {"name": {"type": "string"}, "type": {"type": "string"}, "default": {}},
+                   "true, (X=1,Y=2,Z=3)). Existing variables are kept; options given are set again on every run, "
+                   "options left out stay as they are.",
+    "properties": {"name": {"type": "string"}, "type": {"type": "string"}, "default": {},
+                   "category": {"type": "string"}, "tooltip": {"type": "string"},
+                   "instance_editable": {"type": "boolean"}, "read_only": {"type": "boolean"},
+                   "expose_on_spawn": {"type": "boolean"}, "private": {"type": "boolean"},
+                   "replication": {"type": "string", "enum": ["none", "replicated", "repnotify"],
+                                   "description": "repnotify adds the function OnRep_<name>, like the editor"},
+                   "rep_notify": {"type": "string", "description": "another RepNotify function name"},
+                   "replication_condition": {"type": "string",
+                                             "description": "e.g. None, InitialOnly, OwnerOnly, SkipOwner, "
+                                                            "SimulatedOnly, AutonomousOnly, Custom"}},
     "required": ["name", "type"],
 }
 ASSETS = {"type": "array", "items": {"type": "string"}, "minItems": 1,

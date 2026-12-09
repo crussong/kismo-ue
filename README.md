@@ -62,6 +62,7 @@ Functions that return a string start it with `ok:` or `Error:`.
 | `replace_widget_tree(widget_bp, text)` | Ctrl+A, Del, Ctrl+V in the widget designer |
 | `add_override_forwarder(bp, override, event)` | Overriding a parent function and forwarding it to a custom event |
 | `add_variable(bp, name, type, default)` | The + next to Variables, then typing a default. Type as text, see below |
+| `set_variable_options(bp, name, options_json)` | Ticking a variable's boxes in the Details panel: category, tooltip, flags, replication |
 | `add_function(bp, name, inputs, outputs, pure)` | The + next to Functions, then adding inputs and outputs (`["Amount:int"]`) |
 | `add_event_dispatcher(bp, name, params)` | The + next to Event Dispatchers, with its parameters |
 | `add_component(bp, name, class, parent)` | Add in the Components panel, dropped onto a parent (own, inherited or native) |
@@ -105,7 +106,7 @@ Change nothing besides what these steps say. Paths below use forward slashes; th
    ```
    (Without it: the zip under "Assets" on `https://github.com/crussong/kismo-ue/releases/latest`.) Unzip it there
    (your user folder + `/Kismo`). It contains one folder, `Kismo-<version>`, with the plugin (`Kismo/`) and the tools
-   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-0.7.0`.
+   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-0.8.0`.
 2. **Plugin:** copy `<kismo>/Kismo` to `<project>/Plugins/Kismo` (create `Plugins` if needed).
 3. **Enable three plugins** in the `.uproject` (JSON): `Kismo`, `PythonScriptPlugin`, `EditorScriptingUtilities`.
    If there is no `"Plugins"` list, add one. For each name: if an entry exists, set `"Enabled": true`; otherwise add
@@ -206,7 +207,8 @@ event dispatchers, components and their settings, and class defaults. Structs an
   "asset": "/Game/KismoExample/BP_KismoChest", "kind": "members", "create": "/Script/Engine.Actor",
   "variables": [{"name": "Loot", "type": "struct:/Game/KismoExample/S_KismoLoot[]"},
                 {"name": "Mood", "type": "enum:/Game/KismoExample/E_KismoMood"},
-                {"name": "Speed", "type": "float", "default": 600}],
+                {"name": "Speed", "type": "float", "default": 600,
+                 "category": "Chest", "tooltip": "How fast the lid opens", "instance_editable": true}],
   "functions": [{"name": "TakeLoot", "inputs": ["Who:object:Actor"], "outputs": ["Got:int"]}],
   "dispatchers": [{"name": "OnLooted", "params": ["Who:object:Actor", "Amount:int"]}],
   "components": [{"name": "Box", "class": "StaticMeshComponent", "set": {"StaticMesh": "/Engine/BasicShapes/Cube.Cube"}},
@@ -215,6 +217,24 @@ event dispatchers, components and their settings, and class defaults. Structs an
   "defaults": {"Mood": "Angry"}
 }
 ```
+
+**Variable options** are the checkboxes and fields of a variable's Details panel. All are optional; options left out
+stay as they are, so a job run again doesn't undo changes made by hand in the editor.
+
+| Option | Details panel | Values |
+|---|---|---|
+| `category` | Category (`"Stats\|Weapon"` nests) | text; `""` is the default category |
+| `tooltip` | Description | text; `""` removes it |
+| `instance_editable` | Instance Editable (the eye) | `true` / `false` |
+| `read_only` | Blueprint Read Only | `true` / `false` |
+| `expose_on_spawn` | Expose on Spawn | `true` / `false` |
+| `private` | Private | `true` / `false` |
+| `replication` | Replication | `"none"`, `"replicated"`, `"repnotify"` (adds `OnRep_<Name>` like the editor) |
+| `rep_notify` | the RepNotify function, if not `OnRep_<Name>` | function name |
+| `replication_condition` | Replication Condition | `"None"`, `"InitialOnly"`, `"OwnerOnly"`, `"SkipOwner"`, `"SimulatedOnly"`, `"AutonomousOnly"`, `"Custom"`, ... |
+
+An unknown option, a misspelled value or a condition without replication is an error, and the Blueprint is not
+saved.
 
 ```
 --- hello_chest (BP_KismoChest members)
@@ -310,7 +330,8 @@ identical in every node, property, pin value and link.
 
 ### Members
 
-The `.members.json` has the shape of a job: the parent class (`create`), variables with their types and defaults,
+The `.members.json` has the shape of a job: the parent class (`create`), variables with their types, defaults and
+details-panel options,
 functions with inputs and outputs, event dispatchers, components with their parents and the settings that differ
 from the component's class, settings of the parent's native components (a Character's mesh offset, say), and class
 defaults that differ from the parent.
@@ -319,7 +340,8 @@ defaults that differ from the parent.
 {
   "asset": "/Game/Characters/BP_Hero",
   "create": "/Script/Engine.Character",
-  "variables": [{"name": "Health", "type": "float", "default": "75.000000"}],
+  "variables": [{"name": "Health", "type": "float", "default": "75.000000", "category": "Stats",
+                 "instance_editable": true, "replication": "repnotify"}],
   "functions": [{"name": "Heal", "inputs": ["Amount:float"], "outputs": ["NewHealth:float"]}],
   "dispatchers": [{"name": "OnDied", "params": ["Killer:object:/Script/Engine.Actor"]}],
   "components": [
@@ -522,9 +544,9 @@ Without MCP, the same loop works with `kismo_apply.py` on the command line.
 - The MCP server is tested with the official MCP Python SDK client. Live mode uses the engine's own
   `remote_execution.py` and reaches editors on this PC only.
 - Replacing a graph replaces **all** of its nodes (a function keeps its entry node). To change only some, patch.
-- Members: variables, functions, dispatchers, components and defaults. Not yet: variable categories, tooltips,
-  replication and instance-editable flags, set and map types, interfaces a Blueprint implements, and settings of
-  components inherited from a parent Blueprint.
+- Members: variables (with their details-panel options), functions, dispatchers, components and defaults. Not yet:
+  set and map types, interfaces a Blueprint implements, and settings of components inherited from a parent
+  Blueprint.
 - Materials: material graphs only, not material functions or material instances.
 - The material output's inputs take links, not typed-in values: `set` on them is refused by the material editor
   (connect a constant instead).

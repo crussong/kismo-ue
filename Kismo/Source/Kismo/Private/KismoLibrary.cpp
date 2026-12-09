@@ -9,6 +9,7 @@
 #define KISMO_MATERIAL_TARGET GMaxRHIFeatureLevel
 #endif
 
+#include "UObject/CoreNetTypes.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
 #include "Components/PanelWidget.h"
@@ -1302,6 +1303,154 @@ FString UKismoLibrary::AddVariable(UBlueprint* Blueprint, FName Name, const FStr
 	return FString::Printf(TEXT("ok: variable %s (%s)"), *Name.ToString(), *KismoTypeText(PinType));
 }
 
+FString UKismoLibrary::SetVariableOptions(UBlueprint* Blueprint, FName Name, const FString& OptionsJson)
+{
+	if (!Blueprint || Name.IsNone())
+	{
+		return TEXT("Error: no Blueprint or name");
+	}
+	const int32 Index = FBlueprintEditorUtils::FindNewVariableIndex(Blueprint, Name);
+	if (Index == INDEX_NONE)
+	{
+		return FString::Printf(TEXT("Error: %s is not a variable of this Blueprint"), *Name.ToString());
+	}
+	TSharedPtr<FJsonObject> Options;
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(OptionsJson), Options) || !Options.IsValid())
+	{
+		return TEXT("Error: the options are not a JSON object");
+	}
+	static const TSet<FString> Known = {TEXT("category"), TEXT("tooltip"), TEXT("instance_editable"), TEXT("read_only"),
+		TEXT("expose_on_spawn"), TEXT("private"), TEXT("replication"), TEXT("rep_notify"), TEXT("replication_condition")};
+	for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Options->Values)
+	{
+		if (!Known.Contains(Pair.Key))
+		{
+			return FString::Printf(TEXT("Error: %s: unknown option %s (known: category, tooltip, instance_editable, read_only, "
+				"expose_on_spawn, private, replication, rep_notify, replication_condition)"), *Name.ToString(), *Pair.Key);
+		}
+	}
+	// Check everything before changing anything
+	FString Replication, RepNotify, Condition;
+	Options->TryGetStringField(TEXT("replication"), Replication);
+	Options->TryGetStringField(TEXT("rep_notify"), RepNotify);
+	Options->TryGetStringField(TEXT("replication_condition"), Condition);
+	Replication = Replication.ToLower();
+	if (!Replication.IsEmpty() && Replication != TEXT("none") && Replication != TEXT("replicated") && Replication != TEXT("repnotify"))
+	{
+		return FString::Printf(TEXT("Error: %s: replication is none, replicated or repnotify, not %s"), *Name.ToString(), *Replication);
+	}
+	int64 ConditionValue = INDEX_NONE;
+	if (!Condition.IsEmpty())
+	{
+		const UEnum* Enum = StaticEnum<ELifetimeCondition>();
+		const FString Full = Condition.StartsWith(TEXT("COND_")) ? Condition : TEXT("COND_") + Condition;
+		ConditionValue = Enum->GetValueByNameString(Full);
+		if (ConditionValue == INDEX_NONE || Full == TEXT("COND_Max"))
+		{
+			return FString::Printf(TEXT("Error: %s: unknown replication_condition %s (e.g. None, InitialOnly, OwnerOnly, SkipOwner, "
+				"SimulatedOnly, AutonomousOnly, Custom)"), *Name.ToString(), *Condition);
+		}
+	}
+	const bool bWillReplicate = Replication == TEXT("replicated") || Replication == TEXT("repnotify") ||
+		(Replication.IsEmpty() && (!RepNotify.IsEmpty() || (Blueprint->NewVariables[Index].PropertyFlags & CPF_Net)));
+	if (ConditionValue != INDEX_NONE && ConditionValue != COND_None && !bWillReplicate)
+	{
+		return FString::Printf(TEXT("Error: %s: replication_condition needs replication (replicated or repnotify)"), *Name.ToString());
+	}
+	for (const TCHAR* Flag : {TEXT("instance_editable"), TEXT("read_only"), TEXT("expose_on_spawn"), TEXT("private")})
+	{
+		bool Dummy;
+		if (Options->HasField(Flag) && !Options->TryGetBoolField(Flag, Dummy))
+		{
+			return FString::Printf(TEXT("Error: %s: %s is true or false"), *Name.ToString(), Flag);
+		}
+	}
+
+	Blueprint->Modify();
+	TArray<FString> Done;
+	FString Text;
+	if (Options->TryGetStringField(TEXT("category"), Text))
+	{
+		FBlueprintEditorUtils::SetBlueprintVariableCategory(Blueprint, Name, nullptr,
+			Text.IsEmpty() ? UEdGraphSchema_K2::VR_DefaultCategory : FText::FromString(Text), /*bDontRecompile=*/true);
+		Done.Add(TEXT("category"));
+	}
+	if (Options->TryGetStringField(TEXT("tooltip"), Text))
+	{
+		if (Text.IsEmpty())
+		{
+			FBlueprintEditorUtils::RemoveBlueprintVariableMetaData(Blueprint, Name, nullptr, FBlueprintMetadata::MD_Tooltip);
+		}
+		else
+		{
+			FBlueprintEditorUtils::SetBlueprintVariableMetaData(Blueprint, Name, nullptr, FBlueprintMetadata::MD_Tooltip, Text);
+		}
+		Done.Add(TEXT("tooltip"));
+	}
+	bool Flag = false;
+	if (Options->TryGetBoolField(TEXT("instance_editable"), Flag))
+	{
+		FBlueprintEditorUtils::SetBlueprintOnlyEditableFlag(Blueprint, Name, !Flag);
+		Done.Add(TEXT("instance_editable"));
+	}
+	if (Options->TryGetBoolField(TEXT("read_only"), Flag))
+	{
+		FBlueprintEditorUtils::SetBlueprintPropertyReadOnlyFlag(Blueprint, Name, Flag);
+		Done.Add(TEXT("read_only"));
+	}
+	for (const TPair<const TCHAR*, FName>& Meta : {TPair<const TCHAR*, FName>(TEXT("expose_on_spawn"), FBlueprintMetadata::MD_ExposeOnSpawn),
+		TPair<const TCHAR*, FName>(TEXT("private"), FBlueprintMetadata::MD_Private)})
+	{
+		if (Options->TryGetBoolField(Meta.Key, Flag))
+		{
+			if (Flag)
+			{
+				FBlueprintEditorUtils::SetBlueprintVariableMetaData(Blueprint, Name, nullptr, Meta.Value, TEXT("true"));
+			}
+			else
+			{
+				FBlueprintEditorUtils::RemoveBlueprintVariableMetaData(Blueprint, Name, nullptr, Meta.Value);
+			}
+			Done.Add(Meta.Key);
+		}
+	}
+	// Replication as the details panel does it (FBlueprintVarActionDetails::OnChangeReplication)
+	FBPVariableDescription& Var = Blueprint->NewVariables[Index];
+	if (Replication == TEXT("repnotify") || (!RepNotify.IsEmpty() && Replication.IsEmpty()))
+	{
+		const FString Func = RepNotify.IsEmpty() ? TEXT("OnRep_") + Name.ToString() : RepNotify;
+		if (!FindObject<UEdGraph>(Blueprint, *Func))
+		{
+			UEdGraph* Graph = FBlueprintEditorUtils::CreateNewGraph(Blueprint, FName(*Func), UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
+			FBlueprintEditorUtils::AddFunctionGraph<UClass>(Blueprint, Graph, /*bIsUserCreated=*/false, nullptr);
+		}
+		Var.PropertyFlags |= CPF_Net | CPF_RepNotify;
+		Var.RepNotifyFunc = FName(*Func);
+		Done.Add(TEXT("repnotify ") + Func);
+	}
+	else if (Replication == TEXT("replicated"))
+	{
+		Var.PropertyFlags |= CPF_Net;
+		Var.PropertyFlags &= ~CPF_RepNotify;
+		Var.RepNotifyFunc = NAME_None;
+		Done.Add(TEXT("replicated"));
+	}
+	else if (Replication == TEXT("none"))
+	{
+		Var.PropertyFlags &= ~(CPF_Net | CPF_RepNotify);
+		Var.RepNotifyFunc = NAME_None;
+		Var.ReplicationCondition = COND_None;
+		Done.Add(TEXT("not replicated"));
+	}
+	if (ConditionValue != INDEX_NONE)
+	{
+		Var.ReplicationCondition = (ELifetimeCondition)ConditionValue;
+		Done.Add(TEXT("condition ") + Condition);
+	}
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+	return FString::Printf(TEXT("ok: %s %s"), *Name.ToString(), *FString::Join(Done, TEXT(", ")));
+}
+
 /** Adds the missing user pins ("Name:type") to an entry or result node. */
 static bool KismoAddUserPins(UK2Node_EditablePinBase* Node, const TArray<FString>& Params, EEdGraphPinDirection Direction, TArray<FString>& OutAdded, FString& OutError)
 {
@@ -1882,6 +2031,49 @@ FString UKismoLibrary::ExportMembers(UBlueprint* Blueprint)
 		TSharedPtr<FJsonObject> V = MakeShared<FJsonObject>();
 		V->SetStringField(TEXT("name"), Var.VarName.ToString());
 		V->SetStringField(TEXT("type"), KismoTypeSpec(Var.VarType));
+		// Details-panel options, only where they differ from a new variable's
+		const FString CategoryText = Var.Category.ToString();
+		const FString* CategorySource = FTextInspector::GetSourceString(Var.Category);
+		const bool bDefaultCategory = Var.Category.EqualTo(UEdGraphSchema_K2::VR_DefaultCategory) ||
+			(CategorySource && *CategorySource == TEXT("Default") && FTextInspector::GetNamespace(Var.Category).Get(FString()) == TEXT("KismetSchema"));
+		if (!CategoryText.IsEmpty() && !bDefaultCategory && CategoryText != Blueprint->GetName())
+		{
+			V->SetStringField(TEXT("category"), CategoryText);
+		}
+		if (Var.HasMetaData(FBlueprintMetadata::MD_Tooltip) && !Var.GetMetaData(FBlueprintMetadata::MD_Tooltip).IsEmpty())
+		{
+			V->SetStringField(TEXT("tooltip"), Var.GetMetaData(FBlueprintMetadata::MD_Tooltip));
+		}
+		if (!(Var.PropertyFlags & CPF_DisableEditOnInstance))
+		{
+			V->SetBoolField(TEXT("instance_editable"), true);
+		}
+		if (Var.PropertyFlags & CPF_BlueprintReadOnly)
+		{
+			V->SetBoolField(TEXT("read_only"), true);
+		}
+		if (Var.HasMetaData(FBlueprintMetadata::MD_ExposeOnSpawn) && Var.GetMetaData(FBlueprintMetadata::MD_ExposeOnSpawn) == TEXT("true"))
+		{
+			V->SetBoolField(TEXT("expose_on_spawn"), true);
+		}
+		if (Var.HasMetaData(FBlueprintMetadata::MD_Private) && Var.GetMetaData(FBlueprintMetadata::MD_Private) == TEXT("true"))
+		{
+			V->SetBoolField(TEXT("private"), true);
+		}
+		if (Var.PropertyFlags & CPF_Net)
+		{
+			const bool bNotify = (Var.PropertyFlags & CPF_RepNotify) && !Var.RepNotifyFunc.IsNone();
+			V->SetStringField(TEXT("replication"), bNotify ? TEXT("repnotify") : TEXT("replicated"));
+			if (bNotify && Var.RepNotifyFunc.ToString() != TEXT("OnRep_") + Var.VarName.ToString())
+			{
+				V->SetStringField(TEXT("rep_notify"), Var.RepNotifyFunc.ToString());
+			}
+			if (Var.ReplicationCondition != COND_None)
+			{
+				V->SetStringField(TEXT("replication_condition"),
+					StaticEnum<ELifetimeCondition>()->GetNameStringByValue(Var.ReplicationCondition).RightChop(5));
+			}
+		}
 		FProperty* Property = Class ? FindFProperty<FProperty>(Class, Var.VarName) : nullptr;
 		if (Property && Defaults)
 		{

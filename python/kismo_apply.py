@@ -63,7 +63,11 @@ Config (JSON, paths relative to the config file):
             {"name": "Speed", "type": "float", "default": 600},
             {"name": "Names", "type": "string[]"},
             {"name": "Target", "type": "object:/Script/Engine.Actor"},
-            {"name": "Items", "type": "struct:/Game/Data/S_Item[]"}
+            {"name": "Items", "type": "struct:/Game/Data/S_Item[]"},
+            {"name": "Health", "type": "float", "default": 100,  # details-panel options, all optional:
+             "category": "Stats", "tooltip": "Hit points", "instance_editable": true, "read_only": false,
+             "expose_on_spawn": true, "private": false,
+             "replication": "repnotify", "replication_condition": "OwnerOnly"}   # none | replicated | repnotify
           ],
           "dispatchers": [{"name": "OnOpened", "params": ["ByWho:object:Actor"]}],
           "functions": [{"name": "AddScore", "inputs": ["Amount:int"], "outputs": ["NewScore:int"], "pure": false}],
@@ -263,6 +267,9 @@ def run_outside():
     sys.exit(0 if ok else 1)
 
 
+# Keys of a variable that describe the variable itself; every other key is a details-panel option (category, tooltip,
+# instance_editable, read_only, expose_on_spawn, private, replication, rep_notify, replication_condition)
+VARIABLE_KEYS = ("name", "type", "default", "object", "struct", "array", "sub")
 MEMBER_KEYS = ("create", "skeleton", "variables", "dispatchers", "functions", "components", "defaults")
 
 
@@ -427,6 +434,9 @@ def add_members(bp, job):
         else:
             # The default is set with the class defaults below, where values are checked.
             ok &= report("variable %s" % v.get("name"), K.add_variable(bp, v["name"], v["type"], ""))
+        options = dict((k, val) for k, val in v.items() if k not in VARIABLE_KEYS)
+        if options:
+            ok &= report("options", K.set_variable_options(bp, v["name"], json.dumps(options)))
     for d in job.get("dispatchers", []):
         ok &= report("dispatcher %s" % d.get("name"), K.add_event_dispatcher(bp, d["name"], d.get("params", [])))
     for f in job.get("functions", []):

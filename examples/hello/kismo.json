@@ -97,7 +97,10 @@
         {
           "name": "Speed",
           "type": "float",
-          "default": 600
+          "default": 600,
+          "category": "Chest",
+          "tooltip": "How fast the lid opens",
+          "instance_editable": true
         }
       ],
       "functions": [

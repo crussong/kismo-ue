@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 10,
-	"VersionName": "0.7.0",
+	"Version": 11,
+	"VersionName": "0.8.0",
 	"FriendlyName": "Kismo",
 	"Description": "Blueprints as code. Editor-only helpers that let a script do what Ctrl+A, Del, Ctrl+V and Compile do by hand: read, patch, replace, export, check and render Blueprint, material and Animation Blueprint graphs and widget trees as copy/paste text, add variables, functions, dispatchers, components, structs and enums, compile and read every compiler message.",
 	"Category": "Editor",

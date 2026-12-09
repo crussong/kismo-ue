@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 (2026-12-09)
+
+- Variable options, like a variable's Details panel: `category`, `tooltip`, `instance_editable`, `read_only`,
+  `expose_on_spawn`, `private`, `replication` (`none`, `replicated`, `repnotify` with its `OnRep_` function),
+  `rep_notify` and `replication_condition`. Jobs set them, `.members.json` exports them (only where they differ from
+  a new variable), and `set_variable_options` sets them from Python. Options left out stay as they are.
+- Tested on 5.3, 5.7 and 5.8: set, export, rebuild in another Blueprint (identical), switch off again, wrong input
+  refused before anything changes; checked against the engine's own object dump. The Third Person template's
+  variables (categories like "Input|Touch Controls") rebuild identically.
+
 ## 0.7.0 (2026-12-09)
 
 - Unreal Engine 5.7: a third prebuilt zip. Tested like 5.8: the example, an Animation Blueprint, the video
