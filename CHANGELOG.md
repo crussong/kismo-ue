@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.0 (2026-12-09)
 
 - Test suite: `tests/run_tests.py` runs the round trips of this changelog headless against every installed engine,
   in a fresh project per engine: the example (twice), export → apply → export identical (graphs, widget tree,
