@@ -726,7 +726,8 @@ def render_job(j):
         log("ERROR %s not found" % path)
         return
     is_widget = isinstance(bp, ue.WidgetBlueprint)
-    what = j.get("what") or (["widget"] if is_widget else ["EventGraph"])
+    default = ["widget"] if is_widget else ["Material"] if isinstance(bp, ue.Material) else ["EventGraph"]
+    what = j.get("what") or default
     if "all" in what:
         what = (["widget"] if is_widget else []) + [str(g) for g in K.list_graphs(bp)
                                                     if K.export_graph_nodes(bp, str(g))[0] > 0]

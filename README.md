@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.png" width="180" alt="Kismo logo"></p>
 
-![Unreal Engine](https://img.shields.io/badge/Unreal_Engine-5.3_%7C_5.8-313131?style=flat-square&logo=unrealengine)
+![Unreal Engine](https://img.shields.io/badge/Unreal_Engine-5.3_%7C_5.7_%7C_5.8-313131?style=flat-square&logo=unrealengine)
 [![License](https://img.shields.io/badge/License-MIT-27864A?style=flat-square)](LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.9+-3776AB?style=flat-square&logo=python&logoColor=white)
 [![Sponsor Kismo](https://img.shields.io/badge/Sponsor-Kismo-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/crussong)
@@ -96,16 +96,16 @@ for a Blueprint.
 Work in the user's project folder (`<project>`, the folder with the `.uproject`), with the Unreal Editor closed.
 Change nothing besides what these steps say. Paths below use forward slashes; they work on Windows too.
 
-0. **Check:** Windows, Unreal Engine 5.3 or 5.8 installed (the project's `EngineAssociation` says which), and
+0. **Check:** Windows, Unreal Engine 5.3, 5.7 or 5.8 installed (the project's `EngineAssociation` says which), and
    Python 3.9+ (`python --version`, or `py --version`).
-1. **Download and unzip** the newest release for the project's engine (`UE5.3` or `UE5.8` in the file name). With
-   the GitHub CLI, for 5.8:
+1. **Download and unzip** the newest release for the project's engine (`UE5.3`, `UE5.7` or `UE5.8` in the file
+   name). With the GitHub CLI, for 5.8:
    ```
    gh release download -R crussong/kismo-ue --pattern "Kismo-*-UE5.8-Win64.zip" --dir "$HOME/Kismo"
    ```
    (Without it: the zip under "Assets" on `https://github.com/crussong/kismo-ue/releases/latest`.) Unzip it there
    (your user folder + `/Kismo`). It contains one folder, `Kismo-<version>`, with the plugin (`Kismo/`) and the tools
-   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-0.6.1`.
+   (`python/`). Below, `<kismo>` means that folder's full path, e.g. `C:/Users/you/Kismo/Kismo-0.7.0`.
 2. **Plugin:** copy `<kismo>/Kismo` to `<project>/Plugins/Kismo` (create `Plugins` if needed).
 3. **Enable three plugins** in the `.uproject` (JSON): `Kismo`, `PythonScriptPlugin`, `EditorScriptingUtilities`.
    If there is no `"Plugins"` list, add one. For each name: if an entry exists, set `"Enabled": true`; otherwise add
@@ -139,7 +139,7 @@ If the engine is installed somewhere Kismo doesn't look, add `"--engine", "<engi
 
 ## Install by hand
 
-Tested with **Unreal Engine 5.3** and **5.8** on **Windows (Win64)**. Each release has one zip per engine.
+Tested with **Unreal Engine 5.3**, **5.7** and **5.8** on **Windows (Win64)**. Each release has one zip per engine.
 
 **Prebuilt (no Visual Studio needed):** download the release zip and copy the `Kismo` folder to
 `YourProject/Plugins/Kismo`.
@@ -500,6 +500,11 @@ registered source builds).
 
 `--mode live` or `--mode headless` (or `KISMO_MODE`) forces a route.
 
+**Security note on Remote Execution.** While it is on, any program running on this PC can run Python in the open
+editor, with the editor's rights. By default Unreal listens on this PC only (multicast bound to `127.0.0.1`, TTL 0),
+so other machines can't reach it unless you change those settings. Turn it on in projects you work on locally, not
+on shared or build machines, and leave it off where you don't need live mode: headless works without it.
+
 The loop that works: the agent reads what is there (`kismo_describe`), changes it (`kismo_patch` for a few nodes,
 `kismo_apply` for a whole graph or widget tree, by hand or generated with `kismo_nodes.py`), reads the compiler
 messages and refused nodes, checks the result with `kismo_diff` and `kismo_render`, and fixes until it is right.
@@ -509,8 +514,8 @@ Without MCP, the same loop works with `kismo_apply.py` on the command line.
 
 ## Limits
 
-- Tested on UE 5.3 and 5.8, Win64 only. 5.4 to 5.7 are not built yet; the source has the switches for 5.8, and the
-  versions in between may need small changes. Reports and PRs are welcome.
+- Tested on UE 5.3, 5.7 and 5.8, Win64 only. 5.4 to 5.6 are not built yet; the source has the switches for 5.7, and
+  the versions in between may need small changes. Reports and PRs are welcome.
 - An editor in another language (e.g. German) names the material output's pins in that language. Kismo takes the
   English names too and exports English names, so material text works across editor languages.
 - Editor-only. Nothing of Kismo ends up in a packaged game.
@@ -523,8 +528,6 @@ Without MCP, the same loop works with `kismo_apply.py` on the command line.
 - Materials: material graphs only, not material functions or material instances.
 - The material output's inputs take links, not typed-in values: `set` on them is refused by the material editor
   (connect a constant instead).
-- A function graph applied again gets a new name for its entry node (`K2Node_FunctionEntry_0` becomes `_1`); links
-  and behaviour stay the same. Export again before patching by node name.
 
 ## Support Kismo
 

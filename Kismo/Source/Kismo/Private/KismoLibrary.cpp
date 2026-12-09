@@ -1,9 +1,9 @@
 #include "KismoLibrary.h"
 #include "Runtime/Launch/Resources/Version.h"
 
-// Engine differences, checked on 5.3 and 5.8 (versions in between: the newer API is a guess until built there)
-#define KISMO_UE58 (ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8))
-#if KISMO_UE58
+// Engine differences, checked on 5.3, 5.7 and 5.8 (5.4 to 5.6: the switches are a guess until built there)
+#define KISMO_UE_AT_LEAST(Minor) (ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= (Minor)))
+#if KISMO_UE_AT_LEAST(7)
 #define KISMO_MATERIAL_TARGET GMaxRHIShaderPlatform   // material resources are per shader platform
 #else
 #define KISMO_MATERIAL_TARGET GMaxRHIFeatureLevel
@@ -677,7 +677,33 @@ int32 UKismoLibrary::ReplaceGraphNodes(UObject* Asset, FName GraphName, const FS
 	}
 	for (UEdGraphNode* Node : Duplicates)
 	{
+		const FString PastedName = Node->GetName();
 		KismoDeleteNode(Asset, Node);
+		// The deleted copy gives up its name, so it can't block the one the kept node takes back below
+		Node->Rename(*MakeUniqueObjectName(GetTransientPackage(), Node->GetClass()).ToString(), GetTransientPackage(),
+			REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+		OutImported.Remove(PastedName);
+	}
+	// A kept node takes back the name its block has in the text (the paste had to rename one of the two), so node
+	// names stay the same over export, apply, export and patches written against an earlier export keep working
+	for (UEdGraphNode* Keep : MergedInto)
+	{
+		const FString Marker = FString::Printf(TEXT("Class=%s Name=\""), *Keep->GetClass()->GetPathName());
+		const int32 At = Text.Find(Marker);
+		if (At == INDEX_NONE)
+		{
+			continue;
+		}
+		const int32 Start = At + Marker.Len();
+		const int32 End = Text.Find(TEXT("\""), ESearchCase::CaseSensitive, ESearchDir::FromStart, Start);
+		const FString Wanted = End > Start ? Text.Mid(Start, End - Start) : FString();
+		if (!Wanted.IsEmpty() && Wanted != Keep->GetName() &&
+			!StaticFindObjectFast(nullptr, Keep->GetOuter(), FName(*Wanted)) &&
+			Keep->Rename(*Wanted, nullptr, REN_DontCreateRedirectors | REN_Test))
+		{
+			Keep->Rename(*Wanted, nullptr, REN_DontCreateRedirectors);
+		}
+		OutImported.Add(Keep->GetName());
 	}
 	// Kept nodes the import refused take the links of their block in the text
 	const int32 Merged = KismoMergeRefused(Graph, Kept, Text, OutImported);

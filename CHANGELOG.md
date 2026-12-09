@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0 (2026-12-09)
+
+- Unreal Engine 5.7: a third prebuilt zip. Tested like 5.8: the example, an Animation Blueprint, the video
+  Blueprints, renders, live mode, a Substrate material (round trip identical) and the Third Person template (every
+  graph applied back with no changes).
+- `kismo_render` without `what` shows a material's graph instead of looking for an EventGraph.
+- Node names stay stable: a node the graph keeps (a function's entry, Output Pose) takes back its name from the text
+  when a graph is applied, so export, apply, export gives the same names and earlier patches keep working.
+- README: a security note on Remote Execution (what it allows, that it stays on this PC by default, when to leave it
+  off).
+
 ## 0.6.1 (2026-12-09)
 
 - Material output pins whose name the engine extends with the material's state ("Opacity Override" instead of

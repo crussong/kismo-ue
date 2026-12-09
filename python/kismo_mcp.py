@@ -33,7 +33,7 @@ sys.path.insert(0, HERE)
 import kismo_apply  # noqa: E402  (outside the editor this only defines functions)
 import kismo_describe  # noqa: E402
 
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 PROTOCOL = "2025-06-18"
 CFG = {"engine": None, "project": None, "mode": "auto"}
 
@@ -539,8 +539,8 @@ TOOLS = [
     {"name": "kismo_render",
      "description": "Pictures to look at: a widget Blueprint as it looks at runtime (Construct runs) and/or graphs as "
                     "the graph editor shows them, framed around all nodes. Returned as images and saved as PNG. "
-                    "what: [\"widget\"], graph names, or [\"all\"] (default: the widget for widget Blueprints, else "
-                    "EventGraph). Headless this starts the full editor off screen (slower than other calls).",
+                    "what: [\"widget\"], graph names, or [\"all\"] (default: the widget for widget Blueprints, the "
+                    "graph for materials, else EventGraph). Headless this starts the full editor off screen (slower than other calls).",
      "inputSchema": {"type": "object", "properties": {
          "assets": ASSETS,
          "what": {"type": "array", "items": {"type": "string"}},
