@@ -32,6 +32,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.path.join(REPO, "python")
 sys.path.insert(0, PY)
 import kismo_describe  # noqa: E402
+import kismo_mcp  # noqa: E402
 import kismo_nodes  # noqa: E402
 
 APPLY = os.path.join(PY, "kismo_apply.py")
@@ -678,6 +679,13 @@ def offline_checks():
     assert kismo_describe.diff(a, a).rstrip().endswith("(no differences)")
     for f in (APPLY, MCP):
         compile(read(f), f, "exec")
+    tools = {t["name"]: t.get("annotations", {}) for t in kismo_mcp.handle({"method": "tools/list", "id": 1})["tools"]}
+    for name, hints in tools.items():
+        assert set(hints) == {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"} and \
+            all(isinstance(v, bool) for v in hints.values()), "%s: set all four hints" % name
+        assert not (hints["readOnlyHint"] and hints["destructiveHint"]), "%s: read only and destructive" % name
+    assert {n for n, h in tools.items() if h["readOnlyHint"]} == \
+        {"kismo_status", "kismo_list_graphs", "kismo_describe", "kismo_diff", "kismo_check"}
 
 
 def main():

@@ -158,7 +158,7 @@ Example, step 3:
 > Nothing has changed yet. This is what installing will do in **ShooterGame**:
 >
 > ```diff
-> + Plugins/Kismo                add Kismo 1.1.0
+> + Plugins/Kismo                add Kismo 1.1.1
 > + ShooterGame.uproject         enable Kismo, Python, Editor Scripting
 > + Config/DefaultEngine.ini     Remote Execution on (live mode)
 > + .mcp.json                    register the kismo server
@@ -175,7 +175,7 @@ The finish card:
 > `▰▰▰▰▰`
 >
 > ```diff
-> + Kismo 1.1.0 for UE 5.8 in ShooterGame
+> + Kismo 1.1.1 for UE 5.8 in ShooterGame
 > + Test build: 7 example assets built and compiled, nothing saved
 > + Backup: Saved/KismoBackup/2026-12-09_143012
 > ```

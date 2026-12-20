@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1 (2026-12-20)
+
+- MCP: every tool now carries all four hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), so
+  clients know when to ask first. Two were wrong before: `kismo_export` and `kismo_render` said read-only, but they
+  overwrite files of the same name in `out_dir`. `kismo_compile` had none, although it can save. Your client may now
+  ask before these three. The test suite checks the hints.
+
 ## 1.1.0 (2026-12-09)
 
 - Guided setup. `python/kismo_setup.py` installs Kismo into a project the same way for every user and agent:

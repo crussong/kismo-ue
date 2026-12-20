@@ -33,7 +33,7 @@ sys.path.insert(0, HERE)
 import kismo_apply  # noqa: E402  (outside the editor this only defines functions)
 import kismo_describe  # noqa: E402
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 PROTOCOL = "2025-06-18"
 CFG = {"engine": None, "project": None, "mode": "auto"}
 
@@ -419,19 +419,25 @@ VARIABLE = {
 ASSETS = {"type": "array", "items": {"type": "string"}, "minItems": 1,
           "description": "Asset paths like /Game/UI/WBP_Menu (no .Name suffix). /Engine/... works too."}
 
+# The annotations tell a client when to ask first. readOnlyHint: changes no asset and no file of the user. export and
+# render overwrite files of the same name in out_dir. compile can save, and on errors it reloads the saved version.
+# idempotentHint: the same call twice leaves the same result; a patch would paste its nodes again. openWorldHint: no
+# tool leaves this PC.
 TOOLS = [
     {"name": "kismo_status",
      "description": "Show the configured engine and project, whether the Kismo plugin is in the project, and which "
                     "route calls take (live editor or headless).",
      "inputSchema": {"type": "object", "properties": {}},
-     "annotations": {"readOnlyHint": True},
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
+                     "openWorldHint": False},
      "fn": tool_status},
     {"name": "kismo_list_graphs",
      "description": "List an asset's graphs (event graph, construction script, functions, macros, event "
                     "dispatchers; anim graph, state machines, states and transitions; Material for a material) with "
                     "node counts, its type and parent class, and for widget Blueprints the widget count.",
      "inputSchema": {"type": "object", "properties": {"assets": ASSETS}, "required": ["assets"]},
-     "annotations": {"readOnlyHint": True},
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
+                     "openWorldHint": False},
      "fn": tool_list_graphs},
     {"name": "kismo_export",
      "description": "Export Blueprints and materials as copy/paste text: every graph with nodes as "
@@ -448,7 +454,8 @@ TOOLS = [
          "inline": {"type": "boolean", "default": True},
          "max_inline_chars": {"type": "integer", "default": 60000}},
          "required": ["assets"]},
-     "annotations": {"readOnlyHint": True},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
+                     "openWorldHint": False},
      "fn": tool_export},
     {"name": "kismo_apply",
      "description": "Write Blueprints, Animation Blueprints, materials, structs and enums. Each job can create the "
@@ -507,7 +514,8 @@ TOOLS = [
          "check": {"type": "boolean", "description": "Dry run: do and compile everything, report errors and hints, "
                                                       "save nothing (new assets are removed again)"}},
          "required": ["jobs"]},
-     "annotations": {"destructiveHint": True},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
+                     "openWorldHint": False},
      "fn": tool_apply},
     {"name": "kismo_describe",
      "description": "A short outline of Blueprint graphs and widget trees, far smaller than the export text: every "
@@ -522,7 +530,8 @@ TOOLS = [
                     "description": "Only these graphs (e.g. EventGraph, widget, members). Default: all."},
          "text": {"type": "string", "description": "Instead of assets: copy/paste text"},
          "text_file": {"type": "string", "description": "Instead of assets: a file with copy/paste text"}}},
-     "annotations": {"readOnlyHint": True},
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
+                     "openWorldHint": False},
      "fn": tool_describe},
     {"name": "kismo_diff",
      "description": "What changed between two versions of a graph or widget tree, as a diff of their outlines. Old: "
@@ -531,7 +540,8 @@ TOOLS = [
          "old": {"type": "string"}, "old_file": {"type": "string"},
          "new": {"type": "string"}, "new_file": {"type": "string"},
          "asset": {"type": "string"}, "graph": {"type": "string", "description": "e.g. EventGraph, or widget"}}},
-     "annotations": {"readOnlyHint": True},
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
+                     "openWorldHint": False},
      "fn": tool_diff},
     {"name": "kismo_patch",
      "description": "Change part of a graph and keep the rest. Ops run in order: {add: text} or {add_file: path} "
@@ -550,7 +560,8 @@ TOOLS = [
          "variables": {"type": "array", "items": VARIABLE},
          "check": {"type": "boolean", "description": "Dry run: patch and compile, report, save nothing"}},
          "required": ["asset", "graph", "ops"]},
-     "annotations": {"destructiveHint": True},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False,
+                     "openWorldHint": False},
      "fn": tool_patch},
     {"name": "kismo_render",
      "description": "Pictures to look at: a widget Blueprint as it looks at runtime (Construct runs) and/or graphs as "
@@ -567,7 +578,8 @@ TOOLS = [
          "inline": {"type": "boolean", "default": True},
          "max_inline_images": {"type": "integer", "default": 4}},
          "required": ["assets"]},
-     "annotations": {"readOnlyHint": True},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
+                     "openWorldHint": False},
      "fn": tool_render},
     {"name": "kismo_check",
      "description": "Check without saving. assets: compile each and list errors, warnings and hints about typical "
@@ -578,13 +590,16 @@ TOOLS = [
                     "text, offline. To check a change before saving it, use kismo_apply or kismo_patch with check: true.",
      "inputSchema": {"type": "object", "properties": {
          "assets": ASSETS, "text": {"type": "string"}, "text_file": {"type": "string"}}},
-     "annotations": {"readOnlyHint": True},
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
+                     "openWorldHint": False},
      "fn": tool_check},
     {"name": "kismo_compile",
      "description": "Compile one Blueprint or material and list every warning and error. save: true saves it when "
                     "there are 0 errors.",
      "inputSchema": {"type": "object", "properties": {"asset": {"type": "string"}, "save": {"type": "boolean"}},
                      "required": ["asset"]},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
+                     "openWorldHint": False},
      "fn": tool_compile},
 ]
 BY_NAME = {t["name"]: t for t in TOOLS}
